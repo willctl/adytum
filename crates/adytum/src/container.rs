@@ -24,6 +24,9 @@ const ROOT: &str = "0:0";
 pub const WALL_LABEL: &str = "adytum.wall";
 /// The ledger's id for the cell: what proves a container is the one made.
 pub const CELL_LABEL: &str = "adytum.cell";
+/// On a container with a named network: the bridge it is on, so removing
+/// the last one there removes the bridge.
+pub const NETWORK_LABEL: &str = "adytum.network";
 
 const PULL_DEADLINE: Duration = Duration::from_secs(30 * 60);
 const COPY_DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -150,6 +153,40 @@ pub fn parse_ps(text: &str) -> Result<Vec<Listed>, Error> {
     Ok(out)
 }
 
+/// The bridge of a named network, from its wall and name as a Lima
+/// network's is, so one name behind two walls is two bridges.
+fn bridge_name(wall: &crate::Wall, network: &crate::NetworkName) -> String {
+    use std::fmt::Write as _;
+    let mut name = String::from(BRIDGE_PREFIX);
+    for byte in crate::model::network_digest(wall, network).iter().take(BRIDGE_HASH_CHARS / 2) {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
+}
+
+fn is_bridge_name(name: &str) -> bool {
+    name.strip_prefix(BRIDGE_PREFIX).is_some_and(|h| h.len() == BRIDGE_HASH_CHARS && h.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)))
+}
+
+const BRIDGE_PREFIX: &str = "adytum-";
+const BRIDGE_HASH_CHARS: usize = 20;
+
+impl Oci {
+    /// Makes the wall's bridge for `network` if it is not there yet.
+    async fn bridge(&self, wall: &crate::Wall, network: &crate::NetworkName) -> Result<String, Error> {
+        let name = bridge_name(wall, network);
+        if self.runner.run(&self.cli().args(["network", "inspect", &name]).deadline(QUICK_DEADLINE)).await?.success() {
+            return Ok(name);
+        }
+        let made = self.runner.run(&self.cli().args(["network", "create", "--label"]).arg(format!("{WALL_LABEL}={wall}")).arg(&name).deadline(QUICK_DEADLINE)).await?;
+        // Another create may have made it in between.
+        if made.success() || made.stderr_lossy().contains("already exists") {
+            return Ok(name);
+        }
+        Err(failure("network create", &made))
+    }
+}
+
 #[async_trait]
 impl Driver for Oci {
     async fn create(&self, spec: &CellSpec, id: &CellId) -> Result<(), Error> {
@@ -159,8 +196,11 @@ impl Driver for Oci {
         if !spec.mounts.is_empty() {
             return refuse("host folders in a container cell (copy them in instead)");
         }
-        if spec.network.is_some() {
-            return refuse("a named network for a container cell");
+        if spec.network.is_some() && spec.parent.is_none() {
+            return refuse("a named network for a container on this machine");
+        }
+        if spec.network.is_some() && spec.sealed {
+            return refuse("a named network for a sealed container cell (it has no network)");
         }
         if spec.clone_from.is_some() {
             return refuse("cloning a container cell");
@@ -172,6 +212,10 @@ impl Driver for Oci {
         }
         let image = options.image.as_str();
         self.run_ok(self.cli().args(["pull", "--quiet", image]).deadline(PULL_DEADLINE), "pull").await?;
+        let bridge = match &spec.network {
+            Some(network) => Some(self.bridge(&spec.wall, network).await?),
+            None => None,
+        };
         let mut cmd = self
             .cli()
             .args(["create", "--name", spec.name.as_str()])
@@ -191,6 +235,9 @@ impl Driver for Oci {
         }
         if spec.sealed {
             cmd = cmd.args(["--network", "none"]);
+        }
+        if let Some(bridge) = &bridge {
+            cmd = cmd.args(["--network", bridge]).arg("--label").arg(format!("{NETWORK_LABEL}={bridge}"));
         }
         let cmd = cmd.arg(image).args(["sleep", "infinity"]).deadline(QUICK_DEADLINE);
         let out = self.runner.run(&cmd).await?;
@@ -266,7 +313,19 @@ impl Driver for Oci {
         if !ours {
             return Err(Error::NotFound { name: name.to_string() });
         }
-        self.run_ok(self.cli().args(["rm", "--force", name.as_str()]).deadline(QUICK_DEADLINE), "rm").await.map(drop)
+        let label = format!("{{{{ index .Config.Labels \"{NETWORK_LABEL}\" }}}}");
+        let bridge = self.run_ok(self.cli().args(["inspect", "--format", &label, name.as_str()]).deadline(QUICK_DEADLINE), "inspect").await?;
+        let bridge = bridge.stdout_lossy().trim().to_owned();
+        self.run_ok(self.cli().args(["rm", "--force", name.as_str()]).deadline(QUICK_DEADLINE), "rm").await?;
+        if !is_bridge_name(&bridge) {
+            return Ok(());
+        }
+        // The bridge goes with the last container on it.
+        let out = self.runner.run(&self.cli().args(["network", "rm", &bridge]).deadline(QUICK_DEADLINE)).await?;
+        if out.success() || out.stderr_lossy().contains("in use") {
+            return Ok(());
+        }
+        Err(failure("network rm", &out))
     }
 
     async fn list(&self) -> Result<Vec<Listed>, Error> {

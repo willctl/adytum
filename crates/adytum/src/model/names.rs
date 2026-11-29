@@ -159,6 +159,19 @@ string_newtype!(
     }
 );
 
+/// What a named network is named by on any host: one network name behind two
+/// walls is two networks.
+#[cfg(any(feature = "lima", feature = "container"))]
+pub(crate) fn network_digest(wall: &Wall, network: &NetworkName) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut sha = Sha256::new();
+    sha.update(wall.as_str().as_bytes());
+    // Neither name can hold a NUL, so the pair is unambiguous.
+    sha.update([0]);
+    sha.update(network.as_str().as_bytes());
+    sha.finalize().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

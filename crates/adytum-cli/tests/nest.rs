@@ -321,3 +321,54 @@ fn a_container_create_killed_part_way_leaves_nothing_after_reconcile() {
     assert_eq!(default_lima_names(), before, "Lima's own home changed");
     println!("total: {:.1}s", total.elapsed().as_secs_f64());
 }
+
+/// The address of `cell` on its one network.
+fn address(env: &Env, cell: &str) -> String {
+    let out = env.exec(cell, &["sh", "-c", "ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1"]);
+    out["stdout"].as_str().unwrap().trim().to_owned()
+}
+
+/// What a TCP dial from `cell` to `at` port 9000 reads within 3 s.
+fn dial(env: &Env, cell: &str, at: &str) -> String {
+    env.exec(cell, &["sh", "-c", &format!("nc -w 3 {at} 9000 </dev/null || true")])["stdout"].as_str().unwrap().trim().to_owned()
+}
+
+#[test]
+fn named_networks_are_lans_of_their_own_and_the_cell_reaches_each() {
+    if !live() {
+        return;
+    }
+    let env = Env::new();
+    let t = tag();
+    let vm = format!("adytum-test-nest-net-{t}");
+    let (a1, a2, b1) = (format!("adytum-test-nest-a1-{t}"), format!("adytum-test-nest-a2-{t}"), format!("adytum-test-nest-b1-{t}"));
+    step("create the Lima cell with containers", || env.ok(&["create", &vm, "--containers", "--wall", "wall_nest"]));
+    step("create and start a1, a2 on net-a and b1 on net-b", || {
+        for (c, net) in [(&a1, "net-a"), (&a2, "net-a"), (&b1, "net-b")] {
+            env.ok(&["create", c, "--kind", "container", "--parent", &vm, "--image", ALPINE, "--network", net]);
+            env.ok(&["start", c]);
+        }
+    });
+    let (at_a1, at_a2, at_b1) = (address(&env, &a1), address(&env, &a2), address(&env, &b1));
+    println!("  a1 {at_a1}, a2 {at_a2}, b1 {at_b1}");
+    let subnet = |ip: &str| ip.rsplit_once('.').map(|(net, _)| net.to_owned()).unwrap();
+    assert_eq!(subnet(&at_a1), subnet(&at_a2), "one network is one subnet");
+    assert_ne!(subnet(&at_a1), subnet(&at_b1), "two networks are two subnets");
+    // a1 answers on port 9000 until the test ends.
+    let listen = "nohup sh -c 'while true; do echo pong | nc -l -p 9000; done' >/dev/null 2>&1 </dev/null &";
+    assert_eq!(status(&env.exec(&a1, &["sh", "-c", listen])), 0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(step("a2 -> a1 on net-a", || dial(&env, &a2, &at_a1)), "pong");
+    assert_eq!(step("b1 (net-b) -> a1", || dial(&env, &b1, &at_a1)), "", "another network reaches in");
+    // The Lima cell reaches a container on a bridge made after it booted,
+    // which is also how a service of its own answers its containers.
+    assert_eq!(step("the Lima cell -> a1", || env.in_vm(&vm, &["sh", "-c", &format!("nc -w 3 {at_a1} 9000 </dev/null || true")]).trim().to_owned()), "pong");
+    // Removing the last container on a network removes its bridge.
+    let bridges = || env.in_vm(&vm, &["nerdctl", "network", "ls", "--format", "{{.Name}}"]).lines().filter(|l| l.starts_with("adytum-")).count();
+    assert_eq!(bridges(), 2);
+    env.ok(&["rm", &b1]);
+    assert_eq!(bridges(), 1, "net-b's bridge went with its last container");
+    env.ok(&["rm", &a1]);
+    assert_eq!(bridges(), 1, "net-a still holds a2");
+    env.ok(&["rm", &vm]);
+}

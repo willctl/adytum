@@ -31,6 +31,7 @@ pub struct CreateArgs {
     pub nested_virtualization: bool,
     pub desktop: bool,
     pub wall: Option<String>,
+    pub network: Option<String>,
     pub cpus: Option<u8>,
     pub memory_mib: Option<u32>,
     pub image: Option<String>,
@@ -64,7 +65,8 @@ pub const USAGE: &str = "\
 adytum: cells on this machine
 
 Usage:
-  adytum create <name> [--sealed] [--wall wall_x] [--cpus N] [--memory MiB]
+  adytum create <name> [--sealed] [--wall wall_x] [--network net-x]
+                       [--cpus N] [--memory MiB]
                        [--image ubuntu-24.04] [--port host:guest]...
                        [--containers] [--nested-virtualization] [--desktop]
                                          (a Lima VM; --containers lets it hold
@@ -72,12 +74,16 @@ Usage:
                                           a display at DISPLAY=:99)
   adytum create <name> --kind container --image <ref>@sha256:<digest>
                        [--parent <cell>] [--sealed] [--cpus N] [--memory MiB]
-                       [--runtime gvisor|runc]
+                       [--runtime gvisor|runc] [--network net-x]
                                          (a container, in <cell> or through
                                           docker here, under gVisor unless
                                           an open one asks for runc; in a
                                           cell it keeps the cell's wall and
                                           size, and is sealed if the cell is)
+                                         (--network: cells behind one wall with one
+                                          network name share a LAN; Lima cells
+                                          on this machine, containers in one
+                                          Lima cell)
   adytum start <name>
   adytum stop <name>
   adytum rm <name>
@@ -105,7 +111,7 @@ command's own code.
 Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
-const VALUE_FLAGS: [&str; 9] = ["wall", "cpus", "memory", "image", "port", "owner", "kind", "parent", "runtime"];
+const VALUE_FLAGS: [&str; 10] = ["wall", "network", "cpus", "memory", "image", "port", "owner", "kind", "parent", "runtime"];
 const SWITCHES: [&str; 5] = ["sealed", "containers", "nested-virtualization", "desktop", "root"];
 
 #[derive(Default)]
@@ -219,6 +225,7 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
                     "parent" => args.parent = Some(value.clone()),
                     "runtime" => args.runtime = Some(value.clone()),
                     "wall" => args.wall = Some(value.clone()),
+                    "network" => args.network = Some(value.clone()),
                     "image" => args.image = Some(value.clone()),
                     "cpus" => args.cpus = Some(number(flag, value)?),
                     "memory" => args.memory_mib = Some(number(flag, value)?),
@@ -311,12 +318,13 @@ mod tests {
 
     #[test]
     fn create_reads_every_option() {
-        let parsed = p("create adytum-a --sealed --wall wall_x --cpus 4 --memory=4096 --image ubuntu-24.04 --port 18080:80 --port 18443:443 --json").unwrap();
+        let parsed = p("create adytum-a --sealed --wall wall_x --network net-1 --cpus 4 --memory=4096 --image ubuntu-24.04 --port 18080:80 --port 18443:443 --json").unwrap();
         assert!(parsed.json);
         let Command::Create(a) = parsed.command else { panic!("not create") };
         assert_eq!(a.name, "adytum-a");
         assert!(a.sealed);
         assert_eq!(a.wall.as_deref(), Some("wall_x"));
+        assert_eq!(a.network.as_deref(), Some("net-1"));
         assert_eq!((a.cpus, a.memory_mib), (Some(4), Some(4096)));
         assert_eq!(a.ports, [(18080, 80), (18443, 443)]);
         assert!(!a.containers && !a.nested_virtualization && a.kind.is_none() && a.parent.is_none());

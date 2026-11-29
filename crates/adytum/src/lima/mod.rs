@@ -289,27 +289,16 @@ impl Driver for Lima {
         copy::send(&channel, host, guest).await
     }
 
+    /// Read as the exec user, as a container's copy is: `limactl copy` runs
+    /// as Lima's own user, who cannot read the exec user's home.
     async fn copy_out(&self, name: &CellName, guest: &str, host: &Path) -> Result<(), Error> {
         check_guest_path(guest)?;
-        let host = absolute(host)?;
-        if host.to_string_lossy().contains(':') {
-            return Err(Error::BadPath { path: host.display().to_string(), rule: "limactl reads a colon as the end of an instance name" });
-        }
-        // rsync fails on a file given -r, and a folder needs it.
-        let probe = self.shell_command(name, &["test".to_owned(), "-d".to_owned(), guest.to_owned()], &[], false)?.deadline(QUICK_DEADLINE);
-        let probe = self.run(probe, "limactl shell").await?;
-        let is_dir = match probe.status {
-            Some(0) => true,
-            Some(1) => false,
-            _ => return Err(tool_failure("limactl shell", Some(name), &probe)),
-        };
+        absolute(host)?;
         self.check_copy_size(name, guest).await?;
-        let mut cmd = self.limactl().arg("copy").arg("--tty=false");
-        if is_dir {
-            cmd = cmd.arg("-r");
-        }
-        let cmd = cmd.arg(format!("{name}:{guest}")).arg(host).deadline(COPY_DEADLINE);
-        self.run_ok(cmd, "limactl copy", Some(name)).await.map(drop)
+        let as_owner = |argv: Vec<String>| self.guest_shell(name, guest::as_user(guest::EXEC_USER, argv));
+        let fail = |what: &str, out: &Output| tool_failure(what, Some(name), out);
+        let channel = Channel { local: &*self.runner, remote: &*self.runner, as_owner: &as_owner, fail: &fail, quick: QUICK_DEADLINE, deadline: COPY_DEADLINE };
+        copy::fetch(&channel, guest, host).await
     }
 
     async fn stop(&self, name: &CellName) -> Result<(), Error> {

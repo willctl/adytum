@@ -6,7 +6,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
-#[cfg(feature = "container")]
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::exec::{tail, Command, Output, Runner};
@@ -146,13 +145,22 @@ fn late(what: &str) -> Error {
     Error::Tool { what: what.to_owned(), status: None, stderr: "It did not finish before its deadline and was stopped.".to_owned() }
 }
 
-#[cfg(feature = "container")]
 /// The guest's file lands at `host`; a folder's contents land in the folder
 /// `host`, made if missing. The guest side reads as the owner `as_owner`
 /// gives, so it gets only what that user may read, and the host's tar
 /// refuses entries that climb out of `host`.
 pub(crate) async fn fetch(ch: &Channel<'_>, guest: &str, host: &Path) -> Result<(), Error> {
     let host = absolute(host)?;
+    let existed = host.exists();
+    let fetched = fetch_into(ch, guest, host).await;
+    // A file this copy made and could not fill is not left behind half made.
+    if fetched.is_err() && !existed && host.is_file() {
+        let _ = std::fs::remove_file(host);
+    }
+    fetched
+}
+
+async fn fetch_into(ch: &Channel<'_>, guest: &str, host: &Path) -> Result<(), Error> {
     let probe = (ch.as_owner)(strs(&["test", "-d", guest])).deadline(ch.quick);
     let probe = ch.remote.run(&probe).await?;
     let is_dir = match probe.status {
@@ -202,7 +210,6 @@ pub(crate) async fn fetch(ch: &Channel<'_>, guest: &str, host: &Path) -> Result<
     pumped.unwrap_or(Ok(()))
 }
 
-#[cfg(feature = "container")]
 async fn pump<W: AsyncWrite + Unpin>(from: &mut (impl AsyncRead + Unpin), to: &mut W) -> Result<(), Error> {
     use tokio::io::AsyncReadExt as _;
     let carried = tokio::io::copy(&mut from.take(MAX_COPY + 1), to).await.map_err(|source| Error::Io { what: "carry the copy out of the cell", source })?;

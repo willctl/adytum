@@ -232,7 +232,7 @@ async fn start_and_stop_need_the_container_and_remove_is_forced() {
     oci.start(&name()).await.unwrap();
     oci.stop(&name()).await.unwrap();
     oci.remove(&name(), &ID).await.unwrap();
-    let ours: Vec<Vec<String>> = fake.argv().into_iter().filter(|a| a[1] != "ps").collect();
+    let ours: Vec<Vec<String>> = fake.argv().into_iter().filter(|a| a[1] != "ps" && a[1] != "inspect").collect();
     assert_eq!(ours, [strs(&["nerdctl", "start", NAME]), strs(&["nerdctl", "stop", NAME]), strs(&["nerdctl", "rm", "--force", NAME])]);
     let (oci, fake) = driver(FakeRunner::new(|_| ok("")));
     assert!(matches!(oci.start(&name()).await, Err(Error::NotFound { .. })));
@@ -300,4 +300,75 @@ async fn a_copy_out_reads_as_the_cell_user_and_lands_at_the_host_path() {
         assert!(matches!(oci.copy_in(&name(), &to, bad, None).await, Err(Error::BadPath { .. })), "{bad}");
     }
     assert!(matches!(oci.copy_out(&name(), "/tmp/f", std::path::Path::new("relative")).await, Err(Error::BadPath { .. })));
+}
+
+#[tokio::test]
+async fn a_named_network_is_a_bridge_of_the_walls_made_once_and_gone_with_its_last_container() {
+    let made = std::sync::Mutex::new(false);
+    let (oci, fake) = driver(FakeRunner::new(move |c| {
+        let a: Vec<&str> = c.argv.iter().map(String::as_str).collect();
+        match a.get(1..3) {
+            Some(["network", "inspect"]) if !*made.lock().unwrap() => failed(1, "no such network"),
+            Some(["network", "create"]) => {
+                *made.lock().unwrap() = true;
+                ok("")
+            }
+            _ => ok(""),
+        }
+    }));
+    let home = CellSpec { sealed: false, network: Some("net-home".parse().unwrap()), ..spec() };
+    oci.create(&home, &ID).await.unwrap();
+    oci.create(&CellSpec { name: "adytum-test-two".parse().unwrap(), ..home.clone() }, &ID).await.unwrap();
+    let calls = fake.argv();
+    let creates: Vec<&Vec<String>> = calls.iter().filter(|a| a[1..3] == ["network", "create"]).collect();
+    assert_eq!(creates.len(), 1, "the second container finds the bridge: {calls:?}");
+    let bridge = creates[0].last().unwrap().clone();
+    assert!(bridge.starts_with("adytum-") && bridge.len() == "adytum-".len() + 20, "{bridge}");
+    assert_eq!(creates[0][..5], strs(&["nerdctl", "network", "create", "--label", "adytum.wall=wall_test"]));
+    for create in calls.iter().filter(|a| a[1] == "create") {
+        let joined = create.join(" ");
+        assert!(joined.contains(&format!("--network {bridge} --label adytum.network={bridge}")), "{joined}");
+    }
+    // Another wall's net-home is another bridge.
+    let (other, fake2) = driver(FakeRunner::new(|_| ok("")));
+    other.create(&CellSpec { wall: "wall_other".parse().unwrap(), ..home.clone() }, &ID).await.unwrap();
+    let theirs = fake2.argv().into_iter().find(|a| a[1] == "create").unwrap().join(" ");
+    assert!(!theirs.contains(&bridge), "{theirs}");
+}
+
+#[tokio::test]
+async fn a_named_network_is_refused_where_a_container_has_none_to_join() {
+    let (oci, fake) = driver(FakeRunner::new(|_| ok("")));
+    let net = Some("net-home".parse().unwrap());
+    let sealed = CellSpec { network: net.clone(), ..spec() };
+    assert!(matches!(oci.create(&sealed, &ID).await, Err(Error::Unsupported { .. })));
+    let here = CellSpec { sealed: false, parent: None, network: net, ..spec() };
+    assert!(oci.create(&here, &ID).await.is_err());
+    assert!(fake.argv().is_empty(), "refused before any command");
+}
+
+#[tokio::test]
+async fn removing_a_container_removes_its_bridge_unless_another_is_on_it() {
+    const BRIDGE: &str = "adytum-0123456789abcdef0123";
+    for (in_use, answer) in [(false, ok("")), (true, failed(1, "network \"x\" is in use by container \"y\""))] {
+        let answer = answer.clone();
+        let (oci, fake) = driver(FakeRunner::new(move |c| match c.argv[1].as_str() {
+            "ps" => ok(&ps(&[(NAME, "Up 1 second")])),
+            "inspect" => ok(&format!("{BRIDGE}\n")),
+            "network" => answer.clone(),
+            _ => ok(""),
+        }));
+        oci.remove(&name(), &ID).await.unwrap_or_else(|e| panic!("in use {in_use}: {e}"));
+        let calls = fake.argv();
+        assert_eq!(calls.last().unwrap(), &strs(&["nerdctl", "network", "rm", BRIDGE]), "{calls:?}");
+        assert!(calls.iter().any(|a| a[1] == "rm"), "{calls:?}");
+    }
+    // A container made without a network leaves bridges alone.
+    let (oci, fake) = driver(FakeRunner::new(|c| match c.argv[1].as_str() {
+        "ps" => ok(&ps(&[(NAME, "Up 1 second")])),
+        "inspect" => ok("<no value>\n"),
+        _ => ok(""),
+    }));
+    oci.remove(&name(), &ID).await.unwrap();
+    assert!(fake.argv().iter().all(|a| a[1] != "network"));
 }

@@ -5,18 +5,11 @@
 use crate::{NetworkName, Wall};
 use std::fmt::Write as _;
 
-use sha2::{Digest, Sha256};
-
 const PREFIX: &str = "adytum-";
 const HASH_CHARS: usize = 20;
 
 fn digest(wall: &Wall, network: &NetworkName) -> [u8; 32] {
-    let mut sha = Sha256::new();
-    sha.update(wall.as_str().as_bytes());
-    // Neither name can hold a NUL, so the pair is unambiguous.
-    sha.update([0]);
-    sha.update(network.as_str().as_bytes());
-    sha.finalize().into()
+    crate::model::network_digest(wall, network)
 }
 
 /// Short, because Lima keeps a unix socket under a folder of this name.

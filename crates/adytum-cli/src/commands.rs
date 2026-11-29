@@ -151,7 +151,7 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
         ports: loopback_ports(&args.ports),
         mounts: Vec::new(),
         sealed: args.sealed || parent.is_some_and(|p| p.spec.sealed),
-        network: None,
+        network: args.network.as_deref().map(str::parse).transpose().map_err(|e: adytum::Error| usage(format!("{e}."), "Write a network name like net-home: a-z, 0-9 and -."))?,
         clone_from: None,
     })
 }

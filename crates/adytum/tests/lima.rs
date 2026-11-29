@@ -292,9 +292,7 @@ async fn copy_paths_are_checked_before_any_call() {
         assert!(matches!(lima.copy_out(&name(), guest, Path::new("/tmp/out")).await, Err(Error::BadPath { .. })), "{guest}");
     }
     assert!(matches!(lima.copy_in(&name(), Path::new("relative.txt"), "/tmp/x", None).await, Err(Error::BadPath { .. })));
-    for host in ["relative.txt", "/tmp/a:b"] {
-        assert!(matches!(lima.copy_out(&name(), "/tmp/x", Path::new(host)).await, Err(Error::BadPath { .. })), "{host}");
-    }
+    assert!(matches!(lima.copy_out(&name(), "/tmp/x", Path::new("relative.txt")).await, Err(Error::BadPath { .. })));
     assert_eq!(fake.calls(), []);
 }
 
@@ -366,8 +364,42 @@ async fn a_copy_out_of_a_fifo_a_device_or_too_much_is_refused_before_it_starts()
         let (lima, fake, _home) = lima(FakeRunner::new(move |c| if c.argv.contains(&"find".to_owned()) { ok(&answer) } else { ok("") }));
         let err = lima.copy_out(&name(), "/tmp/x", Path::new("/tmp/out")).await.unwrap_err();
         assert!(matches!(&err, Error::Unsupported { .. }) && err.to_string().contains(what), "{err}");
-        assert!(fake.argv().iter().all(|a| a[1] != "copy"), "{:?}", fake.argv());
+        assert!(fake.argv().iter().all(|a| !a.contains(&"cat".to_owned()) && !a.contains(&"tar".to_owned())), "{:?}", fake.argv());
         let find = fake.argv().into_iter().find(|a| a.contains(&"find".to_owned())).unwrap();
         assert!(find.windows(2).any(|w| w == ["find", "-L"]) && find.contains(&"sudo".to_owned()), "{find:?}");
     }
+}
+
+#[tokio::test]
+async fn a_copy_out_reads_as_the_cell_user_so_it_reaches_the_cell_users_home() {
+    let (lima, fake, home) = lima(FakeRunner::new(|c| {
+        if c.argv.contains(&"-d".to_owned()) {
+            failed(1, "")
+        } else if c.argv.contains(&"cat".to_owned()) {
+            ok("from the cell")
+        } else {
+            ok("")
+        }
+    }));
+    let to = home.0.join("note.txt");
+    lima.copy_out(&name(), "/home/cell/note.txt", &to).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "from the cell");
+    let guest: Vec<Vec<String>> = fake.argv().into_iter().filter(|a| !a.contains(&"find".to_owned())).collect();
+    assert_eq!(guest, [as_cell(&["test", "-d", "/home/cell/note.txt"]), as_cell(&["cat", "/home/cell/note.txt"])]);
+}
+
+#[tokio::test]
+async fn a_copy_out_that_fails_leaves_no_empty_file() {
+    let (lima, _, home) = lima(FakeRunner::new(|c| {
+        if c.argv.contains(&"-d".to_owned()) {
+            failed(1, "")
+        } else if c.argv.contains(&"cat".to_owned()) {
+            failed(1, "cat: /etc/shadow: Permission denied\n")
+        } else {
+            ok("")
+        }
+    }));
+    let to = home.0.join("shadow");
+    assert!(lima.copy_out(&name(), "/etc/shadow", &to).await.is_err());
+    assert!(!to.exists(), "the failed copy left a file");
 }
