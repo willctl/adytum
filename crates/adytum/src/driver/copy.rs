@@ -63,10 +63,12 @@ pub(crate) struct Channel<'a> {
 /// A file lands at `guest`, a folder's contents in the folder `guest`, with
 /// missing folders on the way made. sudo's umask and tar's
 /// `--no-same-permissions` keep anything from landing writable by group or
-/// others; a busybox tar applies the umask too.
+/// others; a busybox tar applies the umask too. A file alone gets its
+/// source's mode the same way, by `chmod` after `dd`, which makes it 0644.
 pub(crate) async fn send(ch: &Channel<'_>, host: &Path, guest: &str) -> Result<(), Error> {
     let host = absolute(host)?;
-    let is_dir = std::fs::metadata(host).map_err(|source| Error::Io { what: "read what is to be copied", source })?.is_dir();
+    let meta = std::fs::metadata(host).map_err(|source| Error::Io { what: "read what is to be copied", source })?;
+    let is_dir = meta.is_dir();
     let tar = if is_dir { host_tar(host)? } else { None };
     let (folder, receive) = if is_dir {
         (guest.to_owned(), strs(&["tar", "-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "-C", guest]))
@@ -115,7 +117,29 @@ pub(crate) async fn send(ch: &Channel<'_>, host: &Path, guest: &str) -> Result<(
     if !received.success() {
         return Err((ch.fail)("the copy into the cell", &received));
     }
-    pumped.unwrap_or(Ok(()))
+    pumped.unwrap_or(Ok(()))?;
+    if !is_dir {
+        let chmod = (ch.as_owner)(vec!["chmod".to_owned(), format!("{:o}", file_mode(&meta)), "--".into(), guest.to_owned()]).deadline(ch.quick);
+        let set = ch.remote.run(&chmod).await?;
+        if !set.success() {
+            return Err((ch.fail)("chmod in the cell", &set));
+        }
+    }
+    Ok(())
+}
+
+/// The mode a copied file gets: its own, never writable by group or others,
+/// and never setuid, setgid or sticky.
+#[cfg(unix)]
+fn file_mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o755
+}
+
+/// Windows has no modes to carry, so a file lands as dd makes it.
+#[cfg(not(unix))]
+fn file_mode(_: &std::fs::Metadata) -> u32 {
+    0o644
 }
 
 fn late(what: &str) -> Error {

@@ -265,6 +265,8 @@ async fn a_copy_in_is_unpacked_in_the_container_by_its_owner() {
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("a"), b"a").unwrap();
     std::fs::write(dir.0.join("f"), b"file bytes").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(dir.0.join("f"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let (oci, fake) = driver(FakeRunner::new(|_| ok("")));
     oci.copy_in(&name(), &tree, "/tmp/tree", None).await.unwrap();
     oci.copy_in(&name(), &dir.0.join("f"), "/opt/f", Some(&"root".parse().unwrap())).await.unwrap();
@@ -277,6 +279,7 @@ async fn a_copy_in_is_unpacked_in_the_container_by_its_owner() {
             as_user(CELL_USER, &["tar", "-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "-C", "/tmp/tree"]),
             as_user("root", &["mkdir", "-p", "--", "/opt"]),
             as_user("root", &["dd", "of=/opt/f", "bs=1M", "status=none"]),
+            as_user("root", &["chmod", if cfg!(unix) { "700" } else { "644" }, "--", "/opt/f"]),
         ]
     );
     assert!(!calls[1].stdin.is_empty(), "the host's tar sent the folder");
