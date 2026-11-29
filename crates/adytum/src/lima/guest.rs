@@ -65,6 +65,9 @@ own=$(ip -4 -o route show scope link | awk '$1 ~ /^[0-9.]+\/[0-9]+$/ { print $1 
   echo "  chain output {"
   echo "    type filter hook output priority 0; policy accept;"
   echo "    oifname \"lo\" accept"
+  # The cell's own container bridges, made after boot, so not among the
+  # subnets read above: the cell reaches (and answers) its containers.
+  echo "    oifname { \"nerdctl0\", \"br-*\" } accept"
   echo "    jump guard"
   echo "  }"
   echo "  chain forward {"
@@ -275,6 +278,18 @@ mod tests {
         let script = open();
         let output = &script[at(&script, "chain output {")..at(&script, "chain forward {")];
         assert!(!output.contains("ct state"), "{output}");
+    }
+
+    #[test]
+    fn the_cell_reaches_its_own_container_bridges_but_its_containers_still_meet_the_guard() {
+        // A service in the cell, such as a relay, answers its containers on
+        // their bridges; a container going to another bridge is forwarded,
+        // not output, so the guard still sees it.
+        let script = open();
+        let output = &script[at(&script, "chain output {")..at(&script, "chain forward {")];
+        assert!(at(output, r#"oifname { \"nerdctl0\", \"br-*\" } accept"#) < at(output, "jump guard"), "{output}");
+        let forward = &script[at(&script, "chain forward {")..];
+        assert!(!forward.contains("oifname"), "{forward}");
     }
 
     #[test]
