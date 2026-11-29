@@ -210,11 +210,17 @@ async fn a_file_is_written_by_the_cell_user_so_it_owns_it() {
     let (lima, fake, home) = lima(FakeRunner::new(|_| ok("")));
     let file = home.0.join("a.bin");
     std::fs::write(&file, b"\x00bytes\xff").unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
     lima.copy_in(&name(), &file, "/home/cell/in/a.bin", None).await.unwrap();
     let calls = fake.calls();
     assert_eq!(
         calls.iter().map(|c| c.argv.clone()).collect::<Vec<_>>(),
-        [as_cell(&["mkdir", "-p", "--", "/home/cell/in"]), as_cell(&["dd", "of=/home/cell/in/a.bin", "bs=1M", "status=none"])]
+        [
+            as_cell(&["mkdir", "-p", "--", "/home/cell/in"]),
+            as_cell(&["dd", "of=/home/cell/in/a.bin", "bs=1M", "status=none"]),
+            as_cell(&["chmod", "755", "--", "/home/cell/in/a.bin"]),
+        ],
+        "a program stays one, and group and others lose write"
     );
     assert_eq!(calls[1].stdin, b"\x00bytes\xff");
 }
@@ -244,6 +250,7 @@ async fn a_copy_with_an_owner_is_made_and_unpacked_by_that_user() {
     std::fs::write(tree.join("a"), b"a").unwrap();
     let file = home.0.join("f");
     std::fs::write(&file, b"f").unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o4666)).unwrap();
     let root: adytum::GuestUser = "root".parse().unwrap();
     lima.copy_in(&name(), &tree, "/opt/tree", Some(&root)).await.unwrap();
     lima.copy_in(&name(), &file, "/home/builder/f", Some(&"builder".parse().unwrap())).await.unwrap();
@@ -256,6 +263,7 @@ async fn a_copy_with_an_owner_is_made_and_unpacked_by_that_user() {
             as_user("root", &["tar", "-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "-C", "/opt/tree"]),
             as_user("builder", &["mkdir", "-p", "--", "/home/builder"]),
             as_user("builder", &["dd", "of=/home/builder/f", "bs=1M", "status=none"]),
+            as_user("builder", &["chmod", "644", "--", "/home/builder/f"]),
         ]
     );
 }

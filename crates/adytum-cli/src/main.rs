@@ -114,5 +114,10 @@ fn start(tokens: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<
     let input: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>> = if std::io::IsTerminal::is_terminal(&std::io::stdin()) { None } else { Some(Box::new(tokio::io::stdin())) };
     let ctx = Context { drivers: Arc::new(SystemDrivers::new(adytum::lima::lima_home_in(&home))), home, input: std::sync::Mutex::new(input) };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("Could not start the async runtime: {e}. Try again."))?;
-    Ok(runtime.block_on(run(tokens, &ctx, out, err)))
+    let code = runtime.block_on(run(tokens, &ctx, out, err));
+    // A read of stdin that never ends (a script's inherited stdin) holds one
+    // of the runtime's blocking threads; the command is done, so the runtime
+    // goes without waiting for it.
+    runtime.shutdown_background();
+    Ok(code)
 }

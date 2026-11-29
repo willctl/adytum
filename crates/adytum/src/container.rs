@@ -4,7 +4,7 @@
 //! capabilities and no way to gain any, and a sealed one has no network. Copies go through `tar` and
 //! `dd` in the container, as the copy's owner, never through `cp`, which
 //! nerdctl documents as unsafe with an untrusted container. The image needs
-//! `sleep`, and for copies `tar`, `dd`, `cat` and `test`, as busybox and
+//! `sleep`, and for copies `tar`, `dd`, `chmod`, `cat` and `test`, as busybox and
 //! every common base image have them.
 
 use std::path::{Path, PathBuf};
