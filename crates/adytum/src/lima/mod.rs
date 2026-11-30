@@ -21,6 +21,10 @@ use async_trait::async_trait;
 /// A unix socket path on macOS holds 104 bytes, its closing NUL included.
 pub(crate) const SOCKET_BUDGET: usize = 104;
 pub(crate) const LONGEST_SOCKET: &str = "default_ep.sock";
+/// Lima keeps a named network's socket at
+/// `<LIMA_HOME>/_networks/<network>/<network>_qemu.sock`.
+pub(crate) const NETWORK_SOCKET_SUFFIX: &str = "_qemu.sock";
+pub(crate) use network::NAME_LEN as NETWORK_NAME_LEN;
 
 const CREATE_DEADLINE: Duration = Duration::from_secs(30 * 60);
 const START_DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -82,6 +86,20 @@ impl Lima {
     pub async fn network_gateway(&self, spec: &CellSpec) -> Result<Option<String>, Error> {
         let Some(name) = template::network_for(spec) else { return Ok(None) };
         Ok(self.lima_networks().await?.into_iter().find(|(n, _)| *n == name).map(|(_, gateway)| gateway))
+    }
+
+    /// Lima refuses to start a cell whose network socket would not fit, after
+    /// the cell is made; this says so before anything is made.
+    fn check_network_socket_path(&self, spec: &CellSpec) -> Result<(), Error> {
+        let Some(network) = template::network_for(spec) else { return Ok(()) };
+        let socket = self.home.join("_networks").join(&network).join(format!("{network}{NETWORK_SOCKET_SUFFIX}"));
+        if socket.as_os_str().len() >= SOCKET_BUDGET {
+            return Err(Error::BadPath {
+                path: self.home.display().to_string(),
+                rule: "it is too long for the socket Lima keeps for a named network (under 104 bytes in all): set ADYTUM_HOME to a shorter folder, or leave out --network",
+            });
+        }
+        Ok(())
     }
 
     async fn ensure_network(&self, spec: &CellSpec) -> Result<(), Error> {
@@ -218,6 +236,7 @@ impl Driver for Lima {
     /// Lima cannot carry the id on an instance; its folder is Adytum's own.
     async fn create(&self, spec: &CellSpec, _id: &CellId) -> Result<(), Error> {
         self.check_socket_path(&spec.name)?;
+        self.check_network_socket_path(spec)?;
         let text = template::render(spec)?;
         let file = self.home.join("_templates").join(format!("{}.yaml", spec.name));
         std::fs::create_dir_all(self.home.join("_templates")).map_err(|source| Error::Io { what: "make the folder for templates", source })?;
@@ -317,6 +336,7 @@ impl Driver for Lima {
 
     async fn clone_cell(&self, from: &CellName, to: &CellSpec, _id: &CellId) -> Result<(), Error> {
         self.check_socket_path(&to.name)?;
+        self.check_network_socket_path(to)?;
         let mut edits = template::clone_edits(to)?;
         if to.network.is_none() && !self.networks_of(from).is_empty() {
             edits.push(".networks = []".to_owned());

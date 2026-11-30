@@ -318,6 +318,20 @@ async fn a_home_too_long_for_lima_sockets_or_not_absolute_is_refused() {
 }
 
 #[tokio::test]
+async fn a_named_network_whose_socket_would_not_fit_is_refused_before_limactl_runs() {
+    // 40 bytes leaves room for a cell's own sockets, not a network's
+    // (`_networks/<27>/<27>_qemu.sock` is 76 more).
+    let fake = Arc::new(FakeRunner::new(|_| ok("")));
+    let home = PathBuf::from(format!("/{}", "a".repeat(39)));
+    let lima = Lima::new(fake.clone(), "limactl".into(), home).unwrap();
+    let mut on_a_network = spec();
+    on_a_network.network = Some("net-lab".parse().unwrap());
+    let refused = lima.create(&on_a_network, &ID).await;
+    assert!(matches!(&refused, Err(Error::BadPath { rule, .. }) if rule.contains("named network")), "{refused:?}");
+    assert_eq!(fake.calls(), []);
+}
+
+#[tokio::test]
 async fn a_clone_asks_for_the_specs_settings_and_needs_a_stopped_free_source() {
     let both = listed(&[(NAME, "Stopped"), ("adytum-test-golden-clone", "Stopped")]);
     let (lima, fake, _home) = lima(FakeRunner::replies(vec![listed(&[(NAME, "Stopped")]), ok(""), listed(&[(NAME, "Running")]), both, ok("")]));

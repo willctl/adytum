@@ -138,9 +138,14 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
     };
     // A cell in a cell may use what its parent has, unless told less.
     let defaults = parent.map_or_else(Resources::default, |p| p.spec.resources);
-    let resources = Resources { cpus: args.cpus.unwrap_or(defaults.cpus), memory_mib: args.memory_mib.unwrap_or(defaults.memory_mib), disk_gib: defaults.disk_gib };
-    if resources.cpus == 0 || resources.memory_mib == 0 {
-        return Err(usage("A cell needs at least one CPU and some memory.", "Give --cpus and --memory a number above 0."));
+    // A container writes to its parent's disk, so only a Lima cell has a size for one.
+    if args.disk_gib.is_some() && !matches!(kind, Kind::Lima(_)) {
+        return Err(usage("A container cell has no disk of its own: it uses its parent's.", "Leave out --disk, or give it to the Lima cell."));
+    }
+    let resources =
+        Resources { cpus: args.cpus.unwrap_or(defaults.cpus), memory_mib: args.memory_mib.unwrap_or(defaults.memory_mib), disk_gib: args.disk_gib.unwrap_or(defaults.disk_gib) };
+    if resources.cpus == 0 || resources.memory_mib == 0 || resources.disk_gib == 0 {
+        return Err(usage("A cell needs at least one CPU, some memory and some disk.", "Give --cpus, --memory and --disk a number above 0."));
     }
     Ok(CellSpec {
         name,

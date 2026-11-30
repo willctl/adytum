@@ -52,6 +52,15 @@ fn a_long_adytum_folder_warns_and_then_fails_before_lima_hits_the_socket_limit()
 }
 
 #[test]
+fn a_folder_too_long_for_a_named_networks_socket_warns() {
+    // 104 bytes less "/_networks/", two 27-character names, "/", "_qemu.sock" and NUL leaves 27.
+    let at = |n: usize| Machine { home: Some(PathBuf::from(format!("/{}", "a".repeat(n - "/lima".len() - 1)))), ..fine() };
+    assert_eq!(get(&at(27), "network-socket").verdict, Verdict::Ok);
+    let f = get(&at(28), "network-socket");
+    assert!(is_warn(&f) && f.fix().is_some_and(|fix| fix.contains("ADYTUM_HOME")), "{f:?}");
+}
+
+#[test]
 fn what_the_first_create_makes_or_downloads_is_no_problem() {
     assert_eq!(get(&Machine { image_cached: false, ..fine() }, "image-cache").verdict, Verdict::Ok);
     assert_eq!(get(&Machine { lima_home_exists: false, ..fine() }, "lima-home").verdict, Verdict::Ok);

@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::exec::{Command, Runner, SystemRunner};
-use crate::lima::{lima_home_in, LONGEST_SOCKET, SOCKET_BUDGET};
+use crate::lima::{lima_home_in, LONGEST_SOCKET, NETWORK_NAME_LEN, NETWORK_SOCKET_SUFFIX, SOCKET_BUDGET};
 use crate::Error;
 
 /// The Lima versions the live tests have passed against.
@@ -157,6 +157,7 @@ pub fn checks(machine: &Machine) -> Vec<Finding> {
         Finding::ok("lima-home", format!("Adytum's Lima folder {} does not exist yet; the first `adytum create` makes it.", lima.display()))
     });
     out.push(socket_path(&lima));
+    out.push(network_socket_path(&lima));
     out.push(if machine.image_cached {
         Finding::ok("image-cache", format!("The pinned image {} is in Lima's download cache.", crate::lima::DEFAULT_IMAGE))
     } else {
@@ -178,6 +179,21 @@ fn limactl(version: Option<&str>) -> Finding {
             format!("limactl {v} is not a version the live tests have run on (they know {known}); its answers may differ."),
             format!("Install Lima {known}, or run the live tests on this version first."),
         ),
+    }
+}
+
+/// A named network's socket is `<lima>/_networks/<name>/<name>_qemu.sock`
+/// and its NUL, the same length for every network.
+fn network_socket_path(lima: &Path) -> Finding {
+    let used = lima.as_os_str().len() + "/_networks/".len() + NETWORK_NAME_LEN + 1 + NETWORK_NAME_LEN + NETWORK_SOCKET_SUFFIX.len() + 1;
+    if used <= SOCKET_BUDGET {
+        Finding::ok("network-socket", format!("A named network's socket path fits ({used} of {SOCKET_BUDGET} bytes)."))
+    } else {
+        Finding::warn(
+            "network-socket",
+            format!("Adytum's folder is too long for named networks: Lima's socket for one would take {used} of {SOCKET_BUDGET} bytes, so `--network` is refused."),
+            "Set ADYTUM_HOME to a shorter folder, such as ~/.adytum, to use --network.",
+        )
     }
 }
 

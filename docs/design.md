@@ -110,7 +110,7 @@ Writes are `BEGIN IMMEDIATE` transactions with `synchronous = FULL`, so a record
 
 - `limactl start` on an unknown name makes a default VM with the home folder mounted, so `start` and `stop` list first and refuse a missing cell.
 - Under load, Lima's host agent can miss its 5-second start-up window. The driver force-stops the instance and starts it once more; a second miss is a tool failure.
-- Lima keeps unix sockets in each instance's folder, and a socket path on macOS holds 104 bytes, so a long `ADYTUM_HOME` is refused and `adytum doctor` warns about it.
+- Lima keeps unix sockets in each instance's folder, and a socket path on macOS holds 104 bytes, so a long `ADYTUM_HOME` is refused and `adytum doctor` warns about it. A named network's socket (`_networks/<name>/<name>_qemu.sock`) is the longest, so `--network` needs a Lima folder of 27 bytes or less, such as `/Users/<name>/.adytum/lima` for a short user name; a longer one refuses `--network` before anything is made.
 - Lima does not refuse two networks with one gateway, so the driver picks a gateway no other network holds.
 - nerdctl exits 1 for any failed `exec` and ends its stderr with a line that holds the command's own code; the container driver takes the line off and passes the code on, for a stream too.
 - gVisor's shim cannot write nerdctl's own log, so containers run with `--log-driver none`.

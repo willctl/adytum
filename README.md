@@ -16,7 +16,7 @@ adytum doctor
 ## The command
 
 ```text
-adytum create adytum-web --sealed --wall wall_work --port 18080:80
+adytum create adytum-web --sealed --wall wall_work --port 18080:80 --disk 20
 adytum start adytum-web
 adytum exec adytum-web -- uname -a
 adytum cp ./site adytum-web:/home/cell/site
@@ -42,6 +42,8 @@ adytum rm adytum-box                     # removes adytum-job first
 A container cell keeps its parent's wall, is sealed when its parent is, and gets its parent's CPUs and memory unless given less. Its image is pinned by digest. It runs under gVisor, which gives it a kernel of its own, as user 1000 with every capability dropped and no way to gain one, and a sealed one has no network. It publishes no ports and mounts nothing. `--runtime runc` runs an open container on its parent's kernel instead. Without `--parent` a container cell runs through `docker` on this machine, and must be sealed, since a network there reaches this machine.
 
 `--network net-x` puts a cell on a LAN with the other cells behind its wall that name the same network: a Lima `user-v2` switch for Lima cells on this machine, and a bridge inside the parent for open containers in one Lima cell. Two names, or one name behind two walls, are two LANs that cannot reach each other. A Lima cell reaches its own containers on every network inside it, so a service it runs, such as a relay, answers all of them. Lima's switch carries no multicast, so mDNS works between containers in one Lima cell and not between Lima cells.
+
+`--cpus`, `--memory` (MiB) and `--disk` (GiB) size a Lima cell; a container cell takes no `--disk`, since it writes to its parent's. A cell is 2 CPUs, 2048 MiB and 10 GiB unless told otherwise.
 
 `--nested-virtualization` on a Lima cell lets programs in it run VMs of their own, on a Mac with an M3 or later chip and macOS 15 or later.
 
