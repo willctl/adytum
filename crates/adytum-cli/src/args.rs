@@ -34,6 +34,8 @@ pub struct CreateArgs {
     pub network: Option<String>,
     pub cpus: Option<u8>,
     pub memory_mib: Option<u32>,
+    /// Lima cells only; Adytum's default unless given.
+    pub disk_gib: Option<u32>,
     pub image: Option<String>,
     /// `(host, guest)`
     pub ports: Vec<(u16, u16)>,
@@ -66,7 +68,7 @@ adytum: cells on this machine
 
 Usage:
   adytum create <name> [--sealed] [--wall wall_x] [--network net-x]
-                       [--cpus N] [--memory MiB]
+                       [--cpus N] [--memory MiB] [--disk GiB]
                        [--image ubuntu-24.04] [--port host:guest]...
                        [--containers] [--nested-virtualization] [--desktop]
                                          (a Lima VM; --containers lets it hold
@@ -111,7 +113,7 @@ command's own code.
 Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
-const VALUE_FLAGS: [&str; 10] = ["wall", "network", "cpus", "memory", "image", "port", "owner", "kind", "parent", "runtime"];
+const VALUE_FLAGS: [&str; 11] = ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime"];
 const SWITCHES: [&str; 5] = ["sealed", "containers", "nested-virtualization", "desktop", "root"];
 
 #[derive(Default)]
@@ -229,6 +231,7 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
                     "image" => args.image = Some(value.clone()),
                     "cpus" => args.cpus = Some(number(flag, value)?),
                     "memory" => args.memory_mib = Some(number(flag, value)?),
+                    "disk" => args.disk_gib = Some(number(flag, value)?),
                     "port" => args.ports.push(port_pair(value)?),
                     other => return Err(Usage::new(format!("`adytum create` does not take --{other}."), "Run `adytum --help` to see which commands take which.")),
                 }
@@ -318,14 +321,15 @@ mod tests {
 
     #[test]
     fn create_reads_every_option() {
-        let parsed = p("create adytum-a --sealed --wall wall_x --network net-1 --cpus 4 --memory=4096 --image ubuntu-24.04 --port 18080:80 --port 18443:443 --json").unwrap();
+        let parsed =
+            p("create adytum-a --sealed --wall wall_x --network net-1 --cpus 4 --memory=4096 --disk 20 --image ubuntu-24.04 --port 18080:80 --port 18443:443 --json").unwrap();
         assert!(parsed.json);
         let Command::Create(a) = parsed.command else { panic!("not create") };
         assert_eq!(a.name, "adytum-a");
         assert!(a.sealed);
         assert_eq!(a.wall.as_deref(), Some("wall_x"));
         assert_eq!(a.network.as_deref(), Some("net-1"));
-        assert_eq!((a.cpus, a.memory_mib), (Some(4), Some(4096)));
+        assert_eq!((a.cpus, a.memory_mib, a.disk_gib), (Some(4), Some(4096), Some(20)));
         assert_eq!(a.ports, [(18080, 80), (18443, 443)]);
         assert!(!a.containers && !a.nested_virtualization && a.kind.is_none() && a.parent.is_none());
         let Command::Create(a) = p("create adytum-v --containers --nested-virtualization").unwrap().command else { panic!("not create") };
@@ -357,6 +361,7 @@ mod tests {
             "cp --wall wall_x ./a adytum-a:/a",
             "ls extra",
             "create adytum-a --cpus many",
+            "create adytum-a --disk lots",
             "create adytum-a --port 8080",
             "create adytum-a --port 99999:80",
             "create adytum-a --wall",
@@ -369,6 +374,7 @@ mod tests {
             "clone adytum-a",
             "clone adytum-a adytum-b --sealed",
             "clone adytum-a adytum-b --cpus 2",
+            "clone adytum-a adytum-b --disk 20",
             "doctor extra",
         ] {
             let err = p(bad).unwrap_err();

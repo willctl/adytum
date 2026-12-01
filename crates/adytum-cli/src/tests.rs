@@ -117,10 +117,10 @@ async fn creating_a_name_that_exists_is_refused_by_policy() {
 #[tokio::test]
 async fn the_spec_a_create_builds_has_localhost_ports_and_no_mounts() {
     let rig = Rig::new("spec");
-    let r = rig.go("create adytum-test-p --sealed --cpus 3 --memory 3072 --port 18080:80").await;
+    let r = rig.go("create adytum-test-p --sealed --cpus 3 --memory 3072 --disk 20 --port 18080:80").await;
     assert_eq!(r.code, 0, "{}", r.err);
     let spec = rig.driver.spec(&"adytum-test-p".parse().unwrap()).unwrap();
-    assert_eq!((spec.resources.cpus, spec.resources.memory_mib), (3, 3072));
+    assert_eq!((spec.resources.cpus, spec.resources.memory_mib, spec.resources.disk_gib), (3, 3072, 20));
     assert_eq!(spec.ports.len(), 1);
     assert_eq!((spec.ports[0].host, spec.ports[0].guest, spec.ports[0].bind.to_string().as_str()), (18080, 80, "127.0.0.1"));
     assert!(spec.mounts.is_empty() && spec.sealed);
@@ -141,6 +141,14 @@ async fn usage_errors_exit_2_and_json_ones_are_shaped_like_other_errors() {
     assert!(r.json()["error"]["fix"].as_str().unwrap().contains("ubuntu-24.04"));
     let r = rig.go("create adytum-test-a --wall Nope").await;
     assert_eq!(r.code, 2);
+    let r = rig.go("create adytum-test-a --disk 0").await;
+    assert_eq!(r.code, 2);
+    assert!(r.err.contains("some disk"), "{}", r.err);
+    let r = rig
+        .go("create adytum-test-c --kind container --disk 5 --sealed --image docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f")
+        .await;
+    assert_eq!(r.code, 2);
+    assert!(r.err.contains("no disk of its own"), "{}", r.err);
     assert_eq!(rig.calls(), Vec::<String>::new());
 }
 

@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 
 const PREFIX: &str = "adytum-";
 const HASH_CHARS: usize = 20;
+/// Every network Adytum makes has a name this long.
+pub(crate) const NAME_LEN: usize = PREFIX.len() + HASH_CHARS;
 
 fn digest(wall: &Wall, network: &NetworkName) -> [u8; 32] {
     crate::model::network_digest(wall, network)
