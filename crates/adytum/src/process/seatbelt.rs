@@ -54,7 +54,7 @@ fn quoted(text: &str) -> String {
     format!("\"{text}\"")
 }
 
-/// The profile for cells under `root`. `root` passed [`check_root`], so it
+/// The profile for cells under `root`. [`Seatbelt::new`] checks `root`, so it
 /// holds no quote or backslash to escape.
 pub fn profile(root: &str) -> String {
     let mut ancestors: Vec<String> = Path::new(root).ancestors().map(|p| quoted(&p.to_string_lossy())).collect();

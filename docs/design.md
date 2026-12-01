@@ -8,7 +8,8 @@ One library crate, `adytum`, and one binary crate, `adytum-cli`. In the library:
 
 - A `CellSpec` says what a cell is (`Kind`, with that kind's options), where it runs (`parent`: a cell, or `None` for this machine), its wall and what it may have from the host.
 - `Cells` pairs the ledger with `Drivers`, which gives the driver of each kind on each host. It is the only way to create, clone, start, stop, remove and reconcile a cell. `Cells::driver_of` gives a cell's driver for commands and copies.
-- A `Driver` runs one kind of cell: `lima::Lima` (feature `lima`, on by default), `container::Oci` (feature `container`, on by default) and `openshell::OpenShell` (feature `openshell`). `SystemDrivers` is the `Drivers` the command uses.
+- A `Driver` runs one kind of cell: `lima::Lima` (feature `lima`), `container::Oci` (feature `container`), `seatbelt::Seatbelt` (feature `seatbelt`) and `bubblewrap::Bubblewrap` (feature `bubblewrap`), all on by default, and `openshell::OpenShell` (feature `openshell`). `SystemDrivers` is the `Drivers` the command uses.
+- `CellSpec::isolation` says what a cell keeps out: its backend, what stands between it and this machine's kernel, its user, its network, and its gaps.
 - `policy::check_create` holds every rule as a pure function over a spec and the recorded cells.
 - `exec` is the only place a process starts.
 - `doctor` reads the machine into a `Machine` and judges it with a pure `checks`.
@@ -16,11 +17,11 @@ One library crate, `adytum`, and one binary crate, `adytum-cli`. In the library:
 
 ## Kinds and hosts
 
-A kind is what a cell is: `Kind::Lima(LimaOptions)` is a VM, `Kind::Container(ContainerOptions)` is an OCI container, `Kind::OpenShell` is an OpenShell sandbox. `KindName` is a kind without its options, which is what picks a driver.
+A kind is what a cell is: `Kind::Lima(LimaOptions)` is a VM, `Kind::Container(ContainerOptions)` is an OCI container, `Kind::Seatbelt` and `Kind::Bubblewrap` are process cells, and `Kind::OpenShell` is an OpenShell sandbox. `KindName` is a kind without its options, which is what picks a driver. [Backends](backends.md) ranks the tools these kinds could run on and says why these were picked.
 
 A host is where a driver runs its programs. `Host::Machine` is this machine. `Host::Cell` is inside a cell: `Host::runner` gives an `exec::Runner` whose commands run there as root through that cell's own driver, `exec` for a command and `stream` for a byte stream, with nothing of this machine's environment. A driver takes a `Runner` either way, so the same driver serves both hosts, and a cell's driver is built from the cells it runs in, outward to this machine.
 
-A kind says which kinds it can run inside it (`Kind::hosts`). Today a Lima cell made with `containers` on runs container cells, and nothing else runs cells. `SystemDrivers` gives Lima on this machine, `nerdctl` in a Lima cell, and `docker` on this machine for a container with no parent.
+A kind says which kinds it can run inside it (`Kind::hosts`). A Lima cell made with `containers` on runs container cells, one made with `bubblewrap` on runs bubblewrap cells, and nothing else runs cells. `SystemDrivers` gives Lima on this machine, `nerdctl` in a Lima cell, `docker` on this machine for a container with no parent, Seatbelt on a Mac, bubblewrap on Linux, and bubblewrap in a Lima cell.
 
 ## Names are Adytum's
 
@@ -43,7 +44,7 @@ The rules for a cell with a parent, each with its own refusal code:
 - At most three cells stand between this machine and a cell (`too_deep`).
 - A clone is made where its source runs (`clone_host`), from a recorded cell (`clone_source_missing`) that holds no cells (`clone_has_cells`), so a copy never carries a VM's containers unrecorded.
 
-Two rules hold for a container wherever it runs. A sealed container runs under gVisor (`runc_sealed`). A container on this machine is sealed (`open_container_here`): docker's bridge, and Docker Desktop's `host.docker.internal`, reach this machine's loopback and LAN, and no firewall of Adytum's stands in between.
+Two rules hold for a container wherever it runs. A sealed container runs under gVisor (`runc_sealed`). A container on this machine is sealed (`open_container_here`): docker's bridge, and Docker Desktop's `host.docker.internal`, reach this machine's loopback and LAN, and no firewall of Adytum's stands in between. A process cell is always sealed (`process_cell_open`): it has no network, since neither Seatbelt nor bubblewrap can close the loopback and the LAN while letting the internet through.
 
 Every rule runs again inside the ledger's write that records a create, against the parent's `CellId` as the caller saw it, so a parent removed and made again while it started cannot adopt the child.
 
@@ -77,6 +78,36 @@ A container carries the ledger's `CellId` as the label `adytum.cell`, and its wa
 Copies never use `nerdctl cp`, which nerdctl documents as meant only for trusted containers: it runs as root in the parent and follows what the container's file system says. A copy in runs `mkdir`, `tar` or `dd` inside the container as the copy's owner, fed through `exec`, so it lands only where that user may write, under the container's umask. A copy out runs `tar` or `cat` inside as user 1000, so it gets only what that user may read, and this machine's tar unpacks it, refusing entries that climb out of the destination. A file copy out that fails leaves no file behind. An image needs `sleep`, and for copies `tar`, `dd`, `chmod`, `cat` and `test`, which busybox and the common base images have.
 
 A container is a weaker wall than a VM. Under gVisor a program's system calls meet gVisor's own kernel in user space, so a flaw in the parent's kernel is not one step away; a flaw in gVisor, or in the parent's kernel under runc, gives root in the parent VM, and root there can lift the parent's firewall. The VM's own wall, the hypervisor, still stands between it and the host's memory and files.
+
+## Process cells
+
+A Seatbelt or bubblewrap cell is a folder on its host and a sandbox around each command run in it. It has no image, no size and no network: it starts in milliseconds and suits work on files copied in. The driver makes, reads and removes the folder only through its host's runner (`mkdir`, `dd`, `find`, `rm`, `cp`, found on a fixed system `PATH`), so one driver serves this machine and a Lima cell, and the fake-runner tests see every command. The folder holds `id` (the ledger's id, written first, so a create cut short leaves a folder a reconcile can prove is its own), `running` while the cell is started, and `home` and `tmp`, mode 0700, the only places its programs may write. A listing reads only `id` and `running` one level down, so nothing a cell writes is read; a folder is removed only when its `id` is the one recorded. A clone is `cp -R -P -p` of a stopped cell, which copies a link as a link, then a new `id`. A copy runs `mkdir`, `dd`, `tar`, `cat` and `chmod` inside the sandbox, so it lands only where the cell may write, and a guest path outside `home` and `tmp` is refused before anything runs.
+
+### Seatbelt
+
+`/usr/bin/sandbox-exec -p <profile> -D HOME=<home> -D TMP=<tmp> -D CELL=<folder> <argv>`, in the cell's home, with `HOME`, `TMPDIR`, a system `PATH`, `LANG`, `COPYFILE_DISABLE` and the caller's variables, nothing else of this process's environment. The profile is `(deny default)`, then allows:
+
+- running and forking programs, signals and process information within the sandbox, and reading sysctls;
+- one system service, `com.apple.system.opendirectoryd.libinfo`, which answers user lookups; every other Mach service stays closed, since a service can act for its caller;
+- reading the system's folders (`/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, the command line tools, dyld's cache, the time zones), the root folder's own entry, which dyld reads at every start, and the metadata of the folders on the way to the cell;
+- `/dev/null`, `/dev/zero`, the random devices and `/dev/fd`;
+- reading and writing the cell's `home` and `tmp`.
+
+It denies every network operation. Seatbelt matches resolved paths, so the cells' folder is resolved (`/tmp` is `/private/tmp`) before it goes in the profile, and a folder with a quote, a backslash or a control character is refused. `ExecOpts::root` and a copy owner are refused: a command runs as the person who runs Adytum. Stopping or removing a cell first ends every process whose working folder is in the cell's folder, which is where its commands start; `lsof` finds them.
+
+What it cannot promise: it runs as your user id, so a flaw in Seatbelt or the kernel acts as you; it shares this Mac's kernel; it can read the system's folders; nothing limits its CPU, memory or disk; and a program that moves out of the cell's folder and detaches outlives stop and remove, still confined. Apple calls `sandbox-exec` deprecated, though it works on macOS 26 and other tools rely on it.
+
+### bubblewrap
+
+`bwrap` with user, IPC, process, network, host-name and (where there is one) cgroup namespaces of its own, `--disable-userns` so the command cannot make more, `--die-with-parent`, `--new-session`, `--cap-drop ALL`, and `--clearenv` with `HOME`, `TMPDIR`, a system `PATH`, `LANG` and the caller's variables. The command sees `/usr`, `/etc` and the usual links read-only, a `/proc` and `/dev` of its own, its `home` at `/home/cell` and its `tmp` at `/tmp`, and nothing else of the host's files. Its network namespace holds only its own loopback. It runs as uid 1000 inside the namespace; `ExecOpts::root` makes that uid 0, with no capabilities. When the command ends, its process namespace ends, and every process in it.
+
+On Linux `bwrap` runs as the person who runs Adytum, and a create by root is refused, since a cell's processes would then be root outside their namespace. In a Lima cell, the driver runs as root through the cell's runner and starts `bwrap` as the cell's unprivileged `cell` user through `setpriv --reuid=cell --regid=cell --init-groups --inh-caps=-all`; the folders are under `/var/lib/adytum/bubblewrap`, with `home` and `tmp` owned by `cell`. A Lima cell made with `bubblewrap` on installs the image's own `bubblewrap` package at boot, after the firewall, and where Ubuntu restricts user namespaces (`kernel.apparmor_restrict_unprivileged_userns`) loads an AppArmor profile that lets `/usr/bin/bwrap` alone make one.
+
+What it cannot promise: it shares its host's kernel (this machine's, or the Lima VM's), so a kernel flaw is a way out; it filters no system calls beyond what an unprivileged user namespace allows; it reads its host's `/usr` and `/etc`; and nothing limits its CPU, memory or disk.
+
+## What a cell says it isolates
+
+`CellSpec::isolation` answers for each kind, its seal and where it runs: the backend, the boundary (`hypervisor`, `user_space_kernel`, `shared_kernel`, or `external` for OpenShell, whose policy Adytum does not write), its user, its network, whether and why it reaches this machine's loopback and LAN, what of this machine's files it can touch, and its gaps. `adytum ls --json` and `adytum create --json` carry it for every cell, and `adytum ls` shows the boundary. `adytum doctor` says which backends this machine can run (`backends`, `backend-seatbelt`, `backend-bubblewrap`): Lima's version, whether `sandbox-exec` is there, `bwrap`'s version and whether user namespaces are restricted.
 
 ## Desktops and views
 
@@ -117,18 +148,19 @@ Writes are `BEGIN IMMEDIATE` transactions with `synchronous = FULL`, so a record
 
 ## How it is checked
 
-The rules each have a refusal test. The drivers are tested against a fake runner that checks what `limactl`, `nerdctl` and `openshell` are asked. The ledger and the tree are tested with `testing::FakeDriver`, which is also a `Drivers` whose drivers inside a cell fail while that cell is not running, by cutting each operation where a crash could cut it and reconciling after. With `ADYTUM_LIVE=1`:
+The rules each have a refusal test. The drivers are tested against a fake runner that checks what `limactl`, `nerdctl`, `openshell`, `sandbox-exec`, `bwrap` and the process cells' file tools are asked. The ledger and the tree are tested with `testing::FakeDriver`, which is also a `Drivers` whose drivers inside a cell fail while that cell is not running, by cutting each operation where a crash could cut it and reconciling after. With `ADYTUM_LIVE=1`:
 
 - `crates/adytum-cli/tests/live.rs` runs real VMs from create to remove, including a `kill -9` during a create.
 - `crates/adytum-cli/tests/firewall.rs` proves the host is closed: listeners on the host's loopback and LAN address are unreachable, `sudo` fails, the rules hold after a restart, and DNS still works.
 - `crates/adytum-cli/tests/nest.rs` runs containers in a Lima cell: both run under gVisor, a sealed one has no network and reaches neither the host's loopback nor `host.lima.internal`, an open one reaches the internet and not the host, copies keep their bytes and owners, `adytum exec` forwards stdin and passes the exit code through, removing the VM removes its containers first, a create killed during the image pull leaves no container after a reconcile, and containers on two named networks reach their own network and the Lima cell and not each other, with each bridge gone with its last container.
+- `crates/adytum-cli/tests/process.rs` runs a Seatbelt cell on this Mac and bubblewrap cells in a Lima cell made with `--bubblewrap`: commands run unprivileged (not root, no sudo, no user namespaces, no capabilities as root, and as the VM's `cell` user outside the namespace), write nowhere but the cell's folder, reach neither the host's loopback nor its LAN address nor the internet (and for bubblewrap neither the VM's loopback nor `host.lima.internal`), copies of a 3 MiB file and a folder come back byte for byte, `adytum exec` forwards stdin and passes exit codes through, a clone carries the bytes, and removing a cell leaves no folder and no process.
 - `crates/adytum-cli/tests/desktop.rs` runs [the Firefox recipe](recipes/firefox.md), views the desktop through the stream, and has the MCP server in the cell navigate to a page served in the cell and take a snapshot, over `adytum exec`.
 
 `crates/adytum/tests/boundaries.rs` holds the checks a review of the boundaries asked for: a command's output is never read as a cell gone, a container is removed only when it is provably the one made, and a parent swapped while it starts adopts nothing.
 
 ## Kinds to come
 
-What other kinds would need from the design, so the design keeps room for them. None is built.
+What other kinds would need from the design, so the design keeps room for them. None is built. [Backends](backends.md#a-microsandbox-driver) says what a microsandbox driver needs, the VM tier ranked first on both systems.
 
 - A Lima cell inside a Lima cell. The parent needs `nested_virtualization` (vz on an M3 or later, written as `nestedVirtualization: true`), and inside it `limactl` and QEMU, pinned by version and digest, with QEMU's `-cpu host`. `Kind::hosts` would allow it, and the host fits as it is. What is missing is in the Lima driver: it writes its template, reads `lima.yaml` and looks at its folder through this machine's file system. Those would go through the host's runner too, as `tee`, `cat` and `test` in the parent.
 - UTM, for Windows and macOS guests on a Mac. `utmctl` offers list, status, start, suspend, stop, exec, file push and pull, ip-address, clone and delete through the guest agent, so a driver on `Host::Machine` fits: create is a clone of a prepared template VM, which becomes the kind's option in place of an image pin, and start, stop, remove and list map one to one. Three things do not map. The guest agent runs commands as the system account, so an unprivileged `exec` needs a way in the guest to drop to a user, or the driver refuses one. `utmctl exec --input` forwards stdin but is not a live byte stream, so `stream` is refused and a UTM cell cannot be a host until a guest program carries one. `utmctl file push` and `pull` move one file through stdin and stdout, so a folder goes as one archive and is unpacked by `exec`, which needs an archive tool in the guest. The firewall of a Lima cell does not apply; a sealed UTM cell would come from a template with no network, and an open one would need the guest's own firewall rules, provisioned through `exec`.
@@ -136,9 +168,10 @@ What other kinds would need from the design, so the design keeps room for them. 
 
 ## Not built
 
-- Lima 2.3's `networkOpts.hostLoopback: false` and `--sync`, which could replace the in-guest firewall. They need an upgrade from Lima 2.1.2.
+- Lima 2.3's `networkOpts.hostLoopback: false`, which closes the host's loopback outside the guest on `vz`, and `--sync`. They need an upgrade from Lima 2.1.2, and the LAN still needs the guest's guard.
 - An egress proxy on the host, so a cell has no network card and reaches only what the host lets through.
 - Rootless containerd in a Lima cell, which would keep a gVisor escape from root in the VM.
 - Container images built rather than pulled.
-- A microsandbox (libkrun) driver and an Apple container driver.
+- A microsandbox driver, and an Apple `container` driver, whose only closed network is `--network none` and which installs with an administrator's password.
+- Limits on a process cell's CPU, memory and disk, and a seccomp filter for bubblewrap.
 - Containers under kata.
