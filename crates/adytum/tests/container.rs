@@ -279,7 +279,7 @@ async fn a_copy_in_is_unpacked_in_the_container_by_its_owner() {
             as_user(CELL_USER, &["tar", "-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "-C", "/tmp/tree"]),
             as_user("root", &["mkdir", "-p", "--", "/opt"]),
             as_user("root", &["dd", "of=/opt/f", "bs=1M", "status=none"]),
-            as_user("root", &["chmod", if cfg!(unix) { "700" } else { "644" }, "--", "/opt/f"]),
+            as_user("root", &["chmod", if cfg!(unix) { "700" } else { "644" }, "/opt/f"]),
         ]
     );
     assert!(!calls[1].stdin.is_empty(), "the host's tar sent the folder");

@@ -398,7 +398,12 @@ async fn a_process_cell_is_sealed_takes_no_size_and_says_what_it_isolates() {
     assert_eq!((v["kind"].as_str(), v["sealed"].as_bool()), (Some("seatbelt"), Some(true)), "a process cell is sealed without asking");
     assert_eq!(v["isolation"]["boundary"], "shared_kernel");
     assert!(v["isolation"]["user"].as_str().is_some_and(|u| u.starts_with("you")), "{v}");
-    for line in ["create adytum-test-b --kind bubblewrap --cpus 2", "create adytum-test-b --kind seatbelt --network net-a", "create adytum-test-b --kind bubblewrap --image ubuntu-24.04", "create adytum-test-b --kind seatbelt --containers"] {
+    for line in [
+        "create adytum-test-b --kind bubblewrap --cpus 2",
+        "create adytum-test-b --kind seatbelt --network net-a",
+        "create adytum-test-b --kind bubblewrap --image ubuntu-24.04",
+        "create adytum-test-b --kind seatbelt --containers",
+    ] {
         assert_eq!(rig.go(line).await.code, 2, "{line}");
     }
     assert_eq!(rig.go("create adytum-test-h --containers").await.code, 0);

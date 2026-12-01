@@ -27,17 +27,8 @@ pub const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Folders the profile lets a cell read: the system's programs and
 /// libraries, and the command line tools, which hold no one's files.
-const SYSTEM_READ: &[&str] = &[
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/System",
-    "/Library/Apple",
-    "/Library/Developer/CommandLineTools",
-    "/private/var/db/dyld",
-    "/private/var/db/timezone",
-    "/private/var/select",
-];
+const SYSTEM_READ: &[&str] =
+    &["/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/Developer/CommandLineTools", "/private/var/db/dyld", "/private/var/db/timezone", "/private/var/select"];
 
 pub struct Seatbelt {
     runner: Arc<dyn Runner>,
@@ -53,8 +44,10 @@ fn resolved(path: &Path) -> Result<PathBuf, Error> {
     }
     let existing = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/"));
     let real = std::fs::canonicalize(existing).map_err(|source| Error::Io { what: "resolve Adytum's folder", source })?;
-    let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
-    Ok(real.join(rest))
+    match path.strip_prefix(existing) {
+        Ok(rest) if !rest.as_os_str().is_empty() => Ok(real.join(rest)),
+        _ => Ok(real),
+    }
 }
 
 fn quoted(text: &str) -> String {
@@ -78,6 +71,8 @@ pub fn profile(root: &str) -> String {
         &format!("(allow file-read-metadata (literal {}))", ancestors.join(") (literal ")),
         "(allow file-read-metadata (literal \"/tmp\") (literal \"/var\") (literal \"/etc\") (literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))",
         &format!("(allow file-read* {})", system.join(" ")),
+        // dyld reads the root folder's own entry at every start; nothing under it.
+        "(allow file-read* (literal \"/\"))",
         "(allow file-read* file-write-data (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (literal \"/dev/dtracehelper\"))",
         "(allow file-read* file-write* (subpath \"/dev/fd\"))",
         "(allow file-read* file-write* (subpath (param \"HOME\")) (subpath (param \"TMP\")))",

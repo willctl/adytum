@@ -42,16 +42,11 @@ pub struct Isolation {
     pub gaps: &'static [&'static str],
 }
 
-const LIMA_GAPS: &[&str] = &[
-    "A flaw in the hypervisor reaches this machine.",
-    "Root in the VM can lift its firewall; commands run as root only when the caller asks for it.",
-    "It reaches the internet.",
-];
+const LIMA_GAPS: &[&str] =
+    &["A flaw in the hypervisor reaches this machine.", "Root in the VM can lift its firewall; commands run as root only when the caller asks for it.", "It reaches the internet."];
 
-const GVISOR_GAPS: &[&str] = &[
-    "A flaw in gVisor gives root in the parent VM, and root there can lift the parent's firewall.",
-    "Its CPUs and memory are limits inside the parent, not reservations.",
-];
+const GVISOR_GAPS: &[&str] =
+    &["A flaw in gVisor gives root in the parent VM, and root there can lift the parent's firewall.", "Its CPUs and memory are limits inside the parent, not reservations."];
 
 const RUNC_GAPS: &[&str] = &[
     "It shares its parent VM's kernel: a kernel flaw gives root in the parent VM, which can lift the parent's firewall.",

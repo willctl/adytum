@@ -12,7 +12,40 @@ fn fine() -> Machine {
         chip: Some("Apple M3 Max".to_owned()),
         macos: Some("26.5".to_owned()),
         ledger: LedgerStatus::Open { unsettled: 0 },
+        os: "macos",
+        sandbox_exec: true,
+        bwrap: None,
+        userns_restricted: false,
     }
+}
+
+fn linux() -> Machine {
+    Machine { os: "linux", sandbox_exec: false, bwrap: Some("0.9.0".to_owned()), chip: None, macos: None, ..fine() }
+}
+
+#[test]
+fn doctor_says_which_backends_run_here_and_what_each_isolates() {
+    let mac = get(&fine(), "backends");
+    assert!(mac.message.contains("Seatbelt cells") && mac.message.contains("Lima VMs") && !mac.message.contains("bubblewrap cells (namespaces, this"), "{mac:?}");
+    assert!(get(&fine(), "backend-seatbelt").message.contains("no network"));
+    assert!(is_warn(&get(&Machine { sandbox_exec: false, ..fine() }, "backend-seatbelt")));
+    let tux = linux();
+    assert_eq!(get(&tux, "backend-bubblewrap").verdict, Verdict::Ok);
+    assert!(get(&tux, "backends").message.contains("bubblewrap cells (namespaces, this machine's kernel)"));
+    assert!(get(&tux, "backend-seatbelt").message.contains("need a Mac"));
+}
+
+#[test]
+fn an_old_or_fenced_bwrap_warns_with_what_to_do() {
+    let old = get(&Machine { bwrap: Some("0.6.1".to_owned()), ..linux() }, "backend-bubblewrap");
+    assert!(is_warn(&old) && old.message.contains("0.6.1"), "{old:?}");
+    let fenced = get(&Machine { userns_restricted: true, ..linux() }, "backend-bubblewrap");
+    assert!(is_warn(&fenced) && fenced.fix().is_some_and(|f| f.contains("AppArmor")), "{fenced:?}");
+    assert!(!get(&Machine { userns_restricted: true, ..linux() }, "backends").message.contains("this machine's kernel"));
+    let none = get(&Machine { bwrap: None, ..linux() }, "backend-bubblewrap");
+    assert_eq!(none.verdict, Verdict::Ok, "a missing optional backend is information");
+    let nothing = get(&Machine { limactl: None, bwrap: None, ..linux() }, "backends");
+    assert!(is_warn(&nothing));
 }
 
 fn get(machine: &Machine, id: &str) -> Finding {

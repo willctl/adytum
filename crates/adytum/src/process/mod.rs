@@ -40,8 +40,8 @@ pub(crate) fn failure(what: &str, out: &Output) -> Error {
 /// what a profile string or an argument list could misread.
 pub(crate) fn check_root(root: &str) -> Result<(), Error> {
     let bad = |rule: &'static str| Err(Error::BadPath { path: root.to_owned(), rule });
-    if !root.starts_with('/') || root.len() < 2 {
-        return bad("a process cell's folder must be an absolute path");
+    if !root.starts_with('/') || root.len() < 2 || root.ends_with('/') {
+        return bad("a process cell's folder must be an absolute path, without a slash at the end");
     }
     if root.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
         return bad("a process cell's folder may not hold quotes, backslashes or control characters");
@@ -97,8 +97,28 @@ impl Folders<'_> {
     /// so nothing a cell writes is read here.
     pub(crate) async fn list(&self) -> Result<Vec<Listed>, Error> {
         self.run_ok(tool("mkdir").args(["-p", "-m", "0755", "--", self.root]), "mkdir").await?;
-        let find = tool("find")
-            .args([self.root, "-mindepth", "2", "-maxdepth", "2", "-type", "f", "(", "-name", "id", "-o", "-name", "running", ")", "-exec", "grep", "-H", "", "{}", "+"]);
+        let find = tool("find").args([
+            self.root,
+            "-mindepth",
+            "2",
+            "-maxdepth",
+            "2",
+            "-type",
+            "f",
+            "(",
+            "-name",
+            "id",
+            "-o",
+            "-name",
+            "running",
+            ")",
+            "-exec",
+            "grep",
+            "-H",
+            "",
+            "{}",
+            "+",
+        ]);
         let out = self.runner.run(&find.deadline(QUICK_DEADLINE)).await?;
         if !out.success() {
             return Err(failure("find", &out));
@@ -199,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_root_with_what_a_profile_would_misread_is_refused() {
-        for bad in ["rel/path", "/", "/a\"b", "/a\\b", "/a/../b", "/a\nb", "/a/./b"] {
+        for bad in ["rel/path", "/", "/a/", "/a\"b", "/a\\b", "/a/../b", "/a\nb", "/a/./b"] {
             assert!(check_root(bad).is_err(), "{bad:?}");
         }
         assert!(check_root("/Users/x/.adytum/seatbelt").is_ok());

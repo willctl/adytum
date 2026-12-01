@@ -150,7 +150,9 @@ impl Drivers for SystemDrivers {
             #[cfg(all(feature = "bubblewrap", target_os = "linux"))]
             (KindName::Bubblewrap, Host::Machine) => Ok(Arc::new(crate::bubblewrap::Bubblewrap::system(&self.process_root(kind))?)),
             #[cfg(not(all(feature = "bubblewrap", target_os = "linux")))]
-            (KindName::Bubblewrap, Host::Machine) => Err(unsupported("bubblewrap cells on this machine (they need Linux; on a Mac, run them in a Lima cell made with bubblewrap on)")),
+            (KindName::Bubblewrap, Host::Machine) => {
+                Err(unsupported("bubblewrap cells on this machine (they need Linux; on a Mac, run them in a Lima cell made with bubblewrap on)"))
+            }
             #[cfg(feature = "bubblewrap")]
             (KindName::Bubblewrap, host @ Host::Cell { .. }) => Ok(Arc::new(crate::bubblewrap::Bubblewrap::in_cell(host.runner()))),
             #[cfg(not(feature = "bubblewrap"))]
