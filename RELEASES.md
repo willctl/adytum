@@ -1,5 +1,12 @@
 # Adytum release notes
 
+## Unreleased
+
+- Process cells: `Kind::Seatbelt` (feature `seatbelt`) on a Mac and `Kind::Bubblewrap` (feature `bubblewrap`) on Linux or in a Lima cell made with `bubblewrap` on (`LimaOptions::bubblewrap`, `adytum create --bubblewrap`). Each is a folder and a sandbox around every command, with no network; `adytum create --kind seatbelt|bubblewrap`. New refusal: `process_cell_open`.
+- `CellSpec::isolation` says what a cell keeps out; `adytum ls --json` and `adytum create --json` carry it as `isolation`, and `adytum ls` shows the boundary. `adytum doctor` has the findings `backends`, `backend-seatbelt` and `backend-bubblewrap`, and `doctor::Machine` has `os`, `sandbox_exec`, `bwrap` and `userns_restricted`.
+- `SystemDrivers::process_root` says where process cells live: a folder beside the Lima folder.
+- A copy out whose host side fails, such as a missing folder, says so instead of reporting the cell's side as stopped.
+
 ## 0.2.0 (rewrite)
 
 - One library crate, `adytum`, with the features `lima` and `container` (both default), `openshell`, `doctor` and `testing`, and the `adytum` command in `adytum-cli`.
