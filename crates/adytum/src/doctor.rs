@@ -34,7 +34,21 @@ pub struct Machine {
     pub chip: Option<String>,
     pub macos: Option<String>,
     pub ledger: LedgerStatus,
+    /// The system Adytum runs on, as `std::env::consts::OS` says it.
+    pub os: &'static str,
+    /// What `bwrap --version` says, such as `0.9.0`.
+    pub bwrap: Option<String>,
+    /// Whether the kernel lets only programs AppArmor names make user
+    /// namespaces, as Ubuntu 24.04 and later do.
+    pub userns_restricted: bool,
+    /// What `msb --version` says, such as `0.8.4`.
+    pub msb: Option<String>,
+    /// Whether `/dev/kvm` is here, which microsandbox needs on Linux.
+    pub kvm: bool,
 }
+
+/// The oldest bubblewrap with `--disable-userns`, which Adytum passes.
+pub const OLDEST_BWRAP: (u32, u32) = (0, 8);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerStatus {
@@ -137,7 +151,26 @@ pub async fn gather() -> Machine {
         Some(Err(Error::SetUpAgain(why))) => LedgerStatus::SetUpAgain(why),
         Some(Err(e)) => LedgerStatus::Unreadable(e.to_string()),
     };
-    Machine { limactl, lima_home_exists: home.as_deref().is_some_and(|h| lima_home_in(h).exists()), home, image_cached, free_bytes, chip, macos, ledger }
+    let os = std::env::consts::OS;
+    let bwrap = if os == "linux" { ask("bwrap", vec!["--version".to_owned()]).await.and_then(|text| version(&text)) } else { None };
+    let msb = ask("msb", vec!["--version".to_owned()]).await.and_then(|text| version(&text));
+    let kvm = Path::new("/dev/kvm").exists();
+    let userns_restricted = std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").is_ok_and(|v| v.trim() == "1");
+    Machine {
+        limactl,
+        lima_home_exists: home.as_deref().is_some_and(|h| lima_home_in(h).exists()),
+        home,
+        image_cached,
+        free_bytes,
+        chip,
+        macos,
+        ledger,
+        os,
+        bwrap,
+        userns_restricted,
+        msb,
+        kvm,
+    }
 }
 
 pub fn checks(machine: &Machine) -> Vec<Finding> {
@@ -164,6 +197,9 @@ pub fn checks(machine: &Machine) -> Vec<Finding> {
         Finding::ok("image-cache", format!("The pinned image {} is not in Lima's download cache yet, so the first create downloads it.", crate::lima::DEFAULT_IMAGE))
     });
     out.push(nested_virtualization(machine.chip.as_deref(), machine.macos.as_deref()));
+    out.push(bubblewrap(machine));
+    out.push(microsandbox(machine));
+    out.push(backends(machine));
     out.push(disk(machine.free_bytes));
     out.extend(ledger(&machine.ledger));
     out
@@ -236,6 +272,83 @@ fn nested_virtualization(chip: Option<&str>, macos: Option<&str>) -> Finding {
         ),
         _ => Finding::ok(id, "Nested virtualization needs a Mac with an Apple M3 or later chip and macOS 15 or later, and this does not look like one."),
     }
+}
+
+fn parse_bwrap_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??))
+}
+
+fn bubblewrap(machine: &Machine) -> Finding {
+    let id = "backend-bubblewrap";
+    if machine.os != "linux" {
+        return Finding::ok(id, "bubblewrap cells run on Linux; on this machine they run inside a Lima cell made with --bubblewrap.");
+    }
+    let Some(version) = machine.bwrap.as_deref() else {
+        return Finding::ok(id, "bwrap was not found, so bubblewrap cells cannot run on this machine; Lima cells made with --bubblewrap install it for theirs.");
+    };
+    if parse_bwrap_version(version).is_none_or(|v| v < OLDEST_BWRAP) {
+        return Finding::warn(
+            id,
+            format!("bwrap {version} is older than 0.8, which bubblewrap cells need for --disable-userns."),
+            "Install bubblewrap 0.8 or later from your distribution.",
+        );
+    }
+    if machine.userns_restricted {
+        return Finding::warn(
+            id,
+            format!("bwrap {version} is here, but this kernel lets only programs AppArmor names make user namespaces, so bubblewrap cells will not start."),
+            "Load an AppArmor profile that allows userns for /usr/bin/bwrap, as Ubuntu documents (the boot script of a Lima cell made with --bubblewrap writes one), or ask whoever runs this machine to.",
+        );
+    }
+    Finding::ok(id, format!("bubblewrap cells can run here with bwrap {version}: each command gets namespaces of its own and no network; they share this machine's kernel."))
+}
+
+fn microsandbox(machine: &Machine) -> Finding {
+    let id = "backend-microsandbox";
+    let known = crate::microsandbox::VERSION;
+    let Some(version) = machine.msb.as_deref() else {
+        return Finding::ok(
+            id,
+            format!("msb was not found, so microsandbox cells cannot run on this machine; install microsandbox {known} from its GitHub release to make them. Lima cells made with --microsandbox install it for theirs."),
+        );
+    };
+    if version != known {
+        return Finding::warn(
+            id,
+            format!("msb {version} is not the version Adytum speaks ({known}); microsandbox refuses a mismatched runtime and changes its commands between versions."),
+            format!("Install microsandbox {known}."),
+        );
+    }
+    if machine.os == "linux" && !machine.kvm {
+        return Finding::warn(
+            id,
+            format!("msb {version} is here, but /dev/kvm is not, so its microVMs cannot start."),
+            "Run on a machine or VM with KVM, such as a Lima cell made with --nested-virtualization.",
+        );
+    }
+    Finding::ok(id, format!("microsandbox cells can run here with msb {version}: a microVM each, with the public internet only, or no network when sealed."))
+}
+
+/// Which kinds of cell this machine can make, from the findings above, in
+/// one line a person can read.
+fn backends(machine: &Machine) -> Finding {
+    let mut kinds = Vec::new();
+    if machine.limactl.is_some() {
+        kinds.push("Lima VMs (hypervisor)");
+        kinds.push("containers in Lima cells (gVisor, or runc)");
+        kinds.push("bubblewrap cells in Lima cells (namespaces, the VM's kernel)");
+    }
+    if machine.msb.as_deref() == Some(crate::microsandbox::VERSION) && (machine.os != "linux" || machine.kvm) {
+        kinds.push("microsandbox cells (microVMs)");
+    }
+    if machine.os == "linux" && machine.bwrap.is_some() && !machine.userns_restricted {
+        kinds.push("bubblewrap cells (namespaces, this machine's kernel)");
+    }
+    if kinds.is_empty() {
+        return Finding::warn("backends", "This machine can make no kind of cell yet.", "Install Lima, or on Linux bubblewrap.");
+    }
+    Finding::ok("backends", format!("Cells this machine can make: {}. `adytum ls --json` says what each cell isolates.", kinds.join("; ")))
 }
 
 fn gib(bytes: u64) -> String {

@@ -9,7 +9,9 @@
       },
       "containers": true,
       "nested_virtualization": false,
-      "desktop": false
+      "desktop": false,
+      "bubblewrap": false,
+      "microsandbox": false
     }
   },
   "parent": null,

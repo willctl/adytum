@@ -179,7 +179,7 @@ fn containers_in_a_lima_cell_from_create_to_rm() {
         env.ok(&["start", &open]);
     });
     let tree = env.text(&["ls"]);
-    assert!(tree.contains(&format!("{vm}  running  wall_nest  lima\n  {open}  running  wall_nest  container\n  {sealed}  running")), "{tree}");
+    assert!(tree.contains(&format!("{vm}  running  wall_nest  lima  hypervisor\n  {open}  running  wall_nest  container  user_space_kernel\n  {sealed}  running")), "{tree}");
 
     // Both run under gVisor: its kernel answers, not the Lima cell's.
     let vm_kernel = env.exec(&vm, &["uname", "-r"])["stdout"].as_str().unwrap().to_owned();

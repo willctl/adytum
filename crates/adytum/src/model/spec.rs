@@ -16,6 +16,11 @@ pub enum Kind {
     /// The sandbox's image and policy are given to the driver.
     #[serde(rename = "openshell")]
     OpenShell,
+    /// A folder on Linux whose commands each run in a bubblewrap sandbox
+    /// with namespaces of its own: no network, writes only in its own folder.
+    Bubblewrap,
+    /// A libkrun microVM through microsandbox, from a pinned OCI image.
+    Microsandbox(MicrosandboxOptions),
 }
 
 /// A kind without its options: what picks a driver.
@@ -26,6 +31,27 @@ pub enum KindName {
     Container,
     #[serde(rename = "openshell")]
     OpenShell,
+    Bubblewrap,
+    Microsandbox,
+}
+
+impl KindName {
+    /// What runs the cell, in a word a person knows.
+    pub fn word(self) -> &'static str {
+        match self {
+            KindName::Lima => "Lima",
+            KindName::Container => "container",
+            KindName::OpenShell => "OpenShell",
+            KindName::Bubblewrap => "bubblewrap",
+            KindName::Microsandbox => "microsandbox",
+        }
+    }
+
+    /// A process cell is a folder and a sandbox around each command, with
+    /// no network at all; it shares this machine's kernel.
+    pub fn is_process_cell(self) -> bool {
+        matches!(self, KindName::Bubblewrap)
+    }
 }
 
 impl Kind {
@@ -34,12 +60,19 @@ impl Kind {
             Kind::Lima(_) => KindName::Lima,
             Kind::Container(_) => KindName::Container,
             Kind::OpenShell => KindName::OpenShell,
+            Kind::Bubblewrap => KindName::Bubblewrap,
+            Kind::Microsandbox(_) => KindName::Microsandbox,
         }
     }
 
     /// Whether a cell of this kind can run a cell of `child`'s kind inside it.
     pub fn hosts(&self, child: KindName) -> bool {
-        matches!((self, child), (Kind::Lima(options), KindName::Container) if options.containers)
+        match (self, child) {
+            (Kind::Lima(options), KindName::Container) => options.containers,
+            (Kind::Lima(options), KindName::Bubblewrap) => options.bubblewrap,
+            (Kind::Lima(options), KindName::Microsandbox) => options.microsandbox,
+            _ => false,
+        }
     }
 }
 
@@ -59,12 +92,26 @@ pub struct LimaOptions {
     /// guest's loopback that `adytum view` opens one session at a time.
     #[serde(default)]
     pub desktop: bool,
+    /// Installs bubblewrap and lets the cell's user make user namespaces,
+    /// so the cell can hold bubblewrap cells.
+    #[serde(default)]
+    pub bubblewrap: bool,
+    /// Installs the pinned microsandbox, so the cell can hold microsandbox
+    /// cells. Needs `nested_virtualization`.
+    #[serde(default)]
+    pub microsandbox: bool,
 }
 
 impl LimaOptions {
     pub fn new(image: ImagePin) -> LimaOptions {
-        LimaOptions { image, containers: false, nested_virtualization: false, desktop: false }
+        LimaOptions { image, containers: false, nested_virtualization: false, desktop: false, bubblewrap: false, microsandbox: false }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MicrosandboxOptions {
+    pub image: OciImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

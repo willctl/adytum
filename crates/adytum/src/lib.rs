@@ -14,8 +14,14 @@ pub mod container;
 pub mod doctor;
 #[cfg(feature = "lima")]
 pub mod lima;
+#[cfg(feature = "microsandbox")]
+pub mod microsandbox;
 #[cfg(feature = "openshell")]
 pub mod openshell;
+#[cfg(any(feature = "bubblewrap", feature = "microsandbox"))]
+mod process;
+#[cfg(feature = "bubblewrap")]
+pub use process::bubblewrap;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 

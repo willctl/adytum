@@ -118,7 +118,9 @@ pub(crate) async fn send(ch: &Channel<'_>, host: &Path, guest: &str) -> Result<(
     }
     pumped.unwrap_or(Ok(()))?;
     if !is_dir {
-        let chmod = (ch.as_owner)(vec!["chmod".to_owned(), format!("{:o}", file_mode(&meta)), "--".into(), guest.to_owned()]).deadline(ch.quick);
+        // No `--`: BSD chmod would read it as a file, and the path is
+        // absolute, so it never reads as an option.
+        let chmod = (ch.as_owner)(vec!["chmod".to_owned(), format!("{:o}", file_mode(&meta)), guest.to_owned()]).deadline(ch.quick);
         let set = ch.remote.run(&chmod).await?;
         if !set.success() {
             return Err((ch.fail)("chmod in the cell", &set));
@@ -204,10 +206,13 @@ async fn fetch_into(ch: &Channel<'_>, guest: &str, host: &Path) -> Result<(), Er
     if timed_out {
         return Err(late("the copy out of the cell"));
     }
+    // This side failing first, such as a folder that is not there, is the
+    // cause; the cell's side then only saw its pipe close.
+    pumped.unwrap_or(Ok(()))?;
     if !sent.success() {
         return Err((ch.fail)("the copy out of the cell", &sent));
     }
-    pumped.unwrap_or(Ok(()))
+    Ok(())
 }
 
 async fn pump<W: AsyncWrite + Unpin>(from: &mut (impl AsyncRead + Unpin), to: &mut W) -> Result<(), Error> {

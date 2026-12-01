@@ -215,11 +215,7 @@ async fn a_file_is_written_by_the_cell_user_so_it_owns_it() {
     let calls = fake.calls();
     assert_eq!(
         calls.iter().map(|c| c.argv.clone()).collect::<Vec<_>>(),
-        [
-            as_cell(&["mkdir", "-p", "--", "/home/cell/in"]),
-            as_cell(&["dd", "of=/home/cell/in/a.bin", "bs=1M", "status=none"]),
-            as_cell(&["chmod", "755", "--", "/home/cell/in/a.bin"]),
-        ],
+        [as_cell(&["mkdir", "-p", "--", "/home/cell/in"]), as_cell(&["dd", "of=/home/cell/in/a.bin", "bs=1M", "status=none"]), as_cell(&["chmod", "755", "/home/cell/in/a.bin"]),],
         "a program stays one, and group and others lose write"
     );
     assert_eq!(calls[1].stdin, b"\x00bytes\xff");
@@ -263,7 +259,7 @@ async fn a_copy_with_an_owner_is_made_and_unpacked_by_that_user() {
             as_user("root", &["tar", "-x", "-f", "-", "--no-same-owner", "--no-same-permissions", "-C", "/opt/tree"]),
             as_user("builder", &["mkdir", "-p", "--", "/home/builder"]),
             as_user("builder", &["dd", "of=/home/builder/f", "bs=1M", "status=none"]),
-            as_user("builder", &["chmod", "644", "--", "/home/builder/f"]),
+            as_user("builder", &["chmod", "644", "/home/builder/f"]),
         ]
     );
 }

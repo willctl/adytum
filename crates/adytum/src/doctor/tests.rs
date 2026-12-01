@@ -12,7 +12,52 @@ fn fine() -> Machine {
         chip: Some("Apple M3 Max".to_owned()),
         macos: Some("26.5".to_owned()),
         ledger: LedgerStatus::Open { unsettled: 0 },
+        os: "macos",
+        bwrap: None,
+        userns_restricted: false,
+        msb: None,
+        kvm: false,
     }
+}
+
+fn linux() -> Machine {
+    Machine { os: "linux", bwrap: Some("0.9.0".to_owned()), chip: None, macos: None, ..fine() }
+}
+
+#[test]
+fn doctor_says_which_backends_run_here_and_what_each_isolates() {
+    let mac = get(&fine(), "backends");
+    assert!(mac.message.contains("Lima VMs") && !mac.message.contains("bubblewrap cells (namespaces, this"), "{mac:?}");
+    let tux = linux();
+    assert_eq!(get(&tux, "backend-bubblewrap").verdict, Verdict::Ok);
+    assert!(get(&tux, "backends").message.contains("bubblewrap cells (namespaces, this machine's kernel)"));
+}
+
+#[test]
+fn microsandbox_is_named_only_at_the_version_adytum_speaks_and_with_kvm_on_linux() {
+    let v = crate::microsandbox::VERSION.to_owned();
+    let mac = Machine { msb: Some(v.clone()), ..fine() };
+    assert_eq!(get(&mac, "backend-microsandbox").verdict, Verdict::Ok);
+    assert!(get(&mac, "backends").message.contains("microsandbox cells"));
+    assert!(is_warn(&get(&Machine { msb: Some("0.7.0".to_owned()), ..fine() }, "backend-microsandbox")));
+    let no_kvm = Machine { msb: Some(v.clone()), ..linux() };
+    assert!(is_warn(&get(&no_kvm, "backend-microsandbox")));
+    assert!(!get(&no_kvm, "backends").message.contains("microsandbox"));
+    assert_eq!(get(&Machine { kvm: true, ..no_kvm }, "backend-microsandbox").verdict, Verdict::Ok);
+    assert_eq!(get(&fine(), "backend-microsandbox").verdict, Verdict::Ok, "a missing optional backend is information");
+}
+
+#[test]
+fn an_old_or_fenced_bwrap_warns_with_what_to_do() {
+    let old = get(&Machine { bwrap: Some("0.6.1".to_owned()), ..linux() }, "backend-bubblewrap");
+    assert!(is_warn(&old) && old.message.contains("0.6.1"), "{old:?}");
+    let fenced = get(&Machine { userns_restricted: true, ..linux() }, "backend-bubblewrap");
+    assert!(is_warn(&fenced) && fenced.fix().is_some_and(|f| f.contains("AppArmor")), "{fenced:?}");
+    assert!(!get(&Machine { userns_restricted: true, ..linux() }, "backends").message.contains("this machine's kernel"));
+    let none = get(&Machine { bwrap: None, ..linux() }, "backend-bubblewrap");
+    assert_eq!(none.verdict, Verdict::Ok, "a missing optional backend is information");
+    let nothing = get(&Machine { limactl: None, bwrap: None, ..linux() }, "backends");
+    assert!(is_warn(&nothing));
 }
 
 fn get(machine: &Machine, id: &str) -> Finding {

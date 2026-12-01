@@ -108,11 +108,18 @@ pub(crate) const READY: &str = "/run/adytum/ready";
 /// from the pinned archive and checked against its sha256 before anything
 /// is unpacked, then the ready file. A failed step ends the script before
 /// the ready file.
-pub(crate) fn boot_script(gvisor: Option<&crate::lima::GvisorPin>, desktop: bool) -> String {
+pub(crate) fn boot_script(gvisor: Option<&crate::lima::GvisorPin>, desktop: bool, bubblewrap: bool, microsandbox: Option<&crate::lima::ReleasePin>) -> String {
     let mut script = provision_script();
     if let Some(pin) = gvisor {
         let hex = pin.digest.strip_prefix("sha256:").unwrap_or(&pin.digest);
         script.push_str(&GVISOR.replace("@VERSION@", &pin.version).replace("@URL@", &pin.location).replace("@SHA256@", hex));
+    }
+    if bubblewrap {
+        script.push_str(BUBBLEWRAP);
+    }
+    if let Some(pin) = microsandbox {
+        let hex = pin.digest.strip_prefix("sha256:").unwrap_or(&pin.digest);
+        script.push_str(&MICROSANDBOX.replace("@VERSION@", &pin.version).replace("@URL@", &pin.location).replace("@SHA256@", hex));
     }
     if desktop {
         script.push_str(&DESKTOP.replace("@USER@", EXEC_USER).replace("@DISPLAY@", DISPLAY).replace("@VNC@", &VNC_PORT.to_string()).replace("@PASS@", VNC_PASSWORD));
@@ -122,6 +129,51 @@ pub(crate) fn boot_script(gvisor: Option<&crate::lima::GvisorPin>, desktop: bool
     script.push('\n');
     script
 }
+
+/// bubblewrap from the image's own signed packages, and an AppArmor profile
+/// that lets it make user namespaces where Ubuntu restricts them. The
+/// namespaces' programs still cannot make more (`--disable-userns`).
+const BUBBLEWRAP: &str = r#"
+# bubblewrap, for the cell's bubblewrap cells.
+if ! command -v bwrap >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -q
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends bubblewrap
+fi
+command -v setpriv >/dev/null 2>&1 || { echo "adytum: setpriv is missing" >&2; exit 1; }
+if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
+  cat > /etc/apparmor.d/adytum-bwrap <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile adytum-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+PROFILE
+  apparmor_parser -r /etc/apparmor.d/adytum-bwrap
+fi
+install -d -m 0755 /var/lib/adytum
+"#;
+
+/// microsandbox from its release archive, checked against its sha256 before
+/// it is unpacked, as its installer lays it out: `msb` in `bin`, libkrunfw
+/// in `lib`. It needs KVM, which the cell's nested virtualization gives.
+const MICROSANDBOX: &str = r#"
+# microsandbox, for the cell's microsandbox cells.
+[ -e /dev/kvm ] || { echo "adytum: /dev/kvm is missing, so microsandbox cannot run" >&2; exit 1; }
+root=/usr/local/lib/adytum/microsandbox-@VERSION@
+if [ ! -e "$root/bin/msb" ]; then
+  dir=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$dir/msb.tar.gz" "@URL@"
+  echo "@SHA256@  $dir/msb.tar.gz" | sha256sum -c --quiet -
+  tar -x -z --no-same-owner -f "$dir/msb.tar.gz" -C "$dir"
+  install -d -m 0755 "$root/bin" "$root/lib"
+  install -m 0755 "$dir/msb" "$root/bin/msb"
+  for lib in "$dir"/libkrunfw.so.*; do install -m 0644 "$lib" "$root/lib/"; done
+  rm -r "$dir"
+fi
+ln -sfn "$root/bin/msb" /usr/local/bin/msb
+install -d -m 0700 /var/lib/adytum/microsandbox
+"#;
 
 /// The display a desktop cell's programs draw on: give them `DISPLAY=:99`.
 pub const DISPLAY: &str = ":99";
@@ -207,7 +259,7 @@ mod tests {
     #[test]
     fn the_scripts_are_valid_shell() {
         let pin = crate::lima::gvisor(crate::Arch::Aarch64).unwrap();
-        for script in [boot_script(None, false), boot_script(Some(&pin), true)] {
+        for script in [boot_script(None, false, false, None), boot_script(Some(&pin), true, true, crate::lima::microsandbox(crate::Arch::Aarch64).as_ref())] {
             let mut sh = std::process::Command::new("sh").arg("-n").stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
             std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes()).unwrap();
             let out = sh.wait_with_output().unwrap();
@@ -218,32 +270,41 @@ mod tests {
     #[test]
     fn gvisor_is_checked_against_its_pin_before_it_is_unpacked_and_installed_once() {
         let pin = crate::lima::gvisor(crate::Arch::Aarch64).unwrap();
-        let script = boot_script(Some(&pin), false);
+        let script = boot_script(Some(&pin), false, false, None);
         let hex = pin.digest.strip_prefix("sha256:").unwrap();
         assert!(script.contains(&format!("echo \"{hex}  $dir/gvisor.tar.zstd\" | sha256sum -c --quiet -")), "{script}");
         assert!(script.contains(&pin.location) && script.contains(&format!("gvisor-{}", pin.version)));
         assert!(at(&script, "sha256sum -c") < at(&script, "tar -x"), "nothing is unpacked before the check");
         assert!(at(&script, "if [ ! -e \"$marker\" ]") < at(&script, "curl"));
         assert!(at(&script, "nft -f /etc/adytum/firewall.nft") < at(&script, "curl"), "the firewall comes first");
-        assert!(!boot_script(None, false).contains("gvisor"));
+        assert!(!boot_script(None, false, false, None).contains("gvisor"));
     }
 
     #[test]
     fn a_desktop_listens_on_the_guests_loopback_only_and_shares_its_screen_only_when_asked() {
-        let script = boot_script(None, true);
+        let script = boot_script(None, true, false, None);
         assert!(script.contains("Xvfb :99 -screen 0 1280x800x24 -nolisten tcp"), "{script}");
         assert!(script.contains("x11vnc -display :99 -localhost -rfbport 5900 -passwdfile /run/adytum/vnc/pass"), "{script}");
         assert!(script.contains("User=cell"), "the cell's user draws on it, not root");
         assert!(script.contains("systemctl enable --now adytum-display.service"));
         assert!(!script.contains("enable --now adytum-vnc"), "the screen share starts only for a view");
         assert!(at(&script, "table inet adytum") < at(&script, "apt-get"), "the firewall comes first");
-        assert!(!boot_script(None, false).contains("Xvfb"));
+        assert!(!boot_script(None, false, false, None).contains("Xvfb"));
+    }
+
+    #[test]
+    fn a_cell_that_holds_bubblewrap_cells_installs_it_after_the_firewall_and_lets_only_bwrap_make_namespaces() {
+        let script = boot_script(None, false, true, None);
+        assert!(at(&script, "table inet adytum") < at(&script, "apt-get install -y -q --no-install-recommends bubblewrap"));
+        assert!(script.contains("profile adytum-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}"), "{script}");
+        assert!(script.contains("command -v setpriv"));
+        assert!(!boot_script(None, false, false, None).contains("bwrap"));
     }
 
     #[test]
     fn the_ready_file_is_the_last_step_of_a_script_that_stops_at_the_first_failure() {
         let pin = crate::lima::gvisor(crate::Arch::Aarch64).unwrap();
-        for script in [boot_script(None, false), boot_script(Some(&pin), true)] {
+        for script in [boot_script(None, false, false, None), boot_script(Some(&pin), true, true, crate::lima::microsandbox(crate::Arch::Aarch64).as_ref())] {
             assert!(script.starts_with("#!/bin/sh\n# Written by adytum. Runs as root at every boot.\nset -eu\n"), "{script}");
             assert!(script.trim_end().ends_with(&format!("touch {READY}")), "{script}");
             assert_eq!(script.matches("#!/bin/sh").count(), 1);

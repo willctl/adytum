@@ -1,17 +1,17 @@
 # Adytum
 
-Adytum makes sealed cells on one machine. A cell is a Lima VM, or a container inside a Lima VM, behind a wall: a label that keeps it apart from cells with other labels. Programs in a cell cannot reach the host, run as an unprivileged user, and get files only through a copy you start. Adytum is a Rust library and a command, `adytum`.
+Adytum makes sealed cells on one machine. A cell is a Lima VM, a microsandbox microVM, a container inside a Lima VM, or a process cell: a folder whose commands each run in a bubblewrap sandbox, on Linux or in a Lima cell. Every cell is behind a wall: a label that keeps it apart from cells with other labels. Programs in a cell cannot reach the host, run as an unprivileged user, and get files only through a copy you start. Every cell says which backend runs it and what it does and does not isolate. Adytum is a Rust library and a command, `adytum`.
 
 ## Install
 
-You need [Lima](https://lima-vm.io) 2.1.2 and Rust.
+You need Rust, and [Lima](https://lima-vm.io) 2.1.2 for VM cells. bubblewrap cells need [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or later on Linux, or a Lima cell made with `--bubblewrap`; microsandbox cells need [microsandbox](https://github.com/superradcompany/microsandbox) 0.8.4's `msb` on PATH (and KVM on Linux), or a Lima cell made with `--microsandbox --nested-virtualization`.
 
 ```text
 cargo install --path crates/adytum-cli
 adytum doctor
 ```
 
-`adytum doctor` says what is missing, each problem with its fix, and whether this Mac can run VMs inside cells. Adytum keeps its ledger and its own Lima folder under `~/.adytum`, or under `ADYTUM_HOME`, so it never sees the VMs in Lima's default folder.
+`adytum doctor` says what is missing, each problem with its fix, which kinds of cell this machine can make, and whether this Mac can run VMs inside cells. Adytum keeps its ledger and its own Lima folder under `~/.adytum`, or under `ADYTUM_HOME`, so it never sees the VMs in Lima's default folder.
 
 ## The command
 
@@ -43,6 +43,27 @@ A container cell keeps its parent's wall, is sealed when its parent is, and gets
 
 `--network net-x` puts a cell on a LAN with the other cells behind its wall that name the same network: a Lima `user-v2` switch for Lima cells on this machine, and a bridge inside the parent for open containers in one Lima cell. Two names, or one name behind two walls, are two LANs that cannot reach each other. A Lima cell reaches its own containers on every network inside it, so a service it runs, such as a relay, answers all of them. Lima's switch carries no multicast, so mDNS works between containers in one Lima cell and not between Lima cells.
 
+A microsandbox cell is a microVM from an image pinned by digest. An open one reaches the public internet and nothing on this machine or its LAN, closed by microsandbox's network stack outside the guest; a sealed one has no network:
+
+```text
+adytum create adytum-vm --kind microsandbox \
+  --image docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+adytum start adytum-vm && adytum exec adytum-vm -- id -u      # 1000
+```
+
+A process cell is a folder and a sandbox around each command, with no network at all, so it is always sealed and starts at once:
+
+```text
+adytum exec adytum-tool -- pwd                     # its home, the one place it may write
+adytum create adytum-box --sealed --bubblewrap     # a Lima cell that holds bubblewrap cells
+adytum create adytum-build --kind bubblewrap --parent adytum-box
+adytum exec adytum-build -- id -u                  # 1000, in a user namespace of its own
+```
+
+A bubblewrap cell runs as uid 1000 in namespaces of its own, sees `/usr` and `/etc` read-only and its own folder at `/home/cell`, and its processes end with its command. It shares the host's kernel, which a VM does not. A bubblewrap cell runs on Linux directly, or in a Lima cell made with `--bubblewrap`.
+
+`adytum ls --json` says for every cell what isolates it: its backend, its boundary (`hypervisor`, `user_space_kernel` or `shared_kernel`), its user, its network, how its host's loopback and LAN are closed, what files it can touch, and its gaps. [Backends](docs/backends.md) ranks the open-source isolation tools on macOS and Linux and says why these.
+
 `--cpus`, `--memory` (MiB) and `--disk` (GiB) size a Lima cell; a container cell takes no `--disk`, since it writes to its parent's. A cell is 2 CPUs, 2048 MiB and 10 GiB unless told otherwise.
 
 `--nested-virtualization` on a Lima cell lets programs in it run VMs of their own, on a Mac with an M3 or later chip and macOS 15 or later.
@@ -57,7 +78,7 @@ Cell names are `adytum-` and lowercase letters, digits and dashes. Every command
 
 ## The library
 
-`Cells` is the one way to change a cell's life, so the ledger always knows what exists. It gets each cell's driver from `Drivers`: `SystemDrivers` runs Lima on this machine and containers in Lima cells. The features are `lima` and `container` (both on by default), `openshell` for a driver for OpenShell sandboxes, `doctor` for the setup checks, and `testing` for a fake driver and a fake runner.
+`Cells` is the one way to change a cell's life, so the ledger always knows what exists. It gets each cell's driver from `Drivers`: `SystemDrivers` runs Lima on this machine, containers in Lima cells, microsandbox cells here and in Lima cells, and bubblewrap cells on Linux and in Lima cells. The features are `lima`, `container`, `microsandbox` and `bubblewrap` (all on by default), `openshell` for a driver for OpenShell sandboxes, `doctor` for the setup checks, and `testing` for a fake driver and a fake runner.
 
 ```rust,no_run
 use std::sync::Arc;
@@ -96,7 +117,8 @@ async fn main() -> adytum::Result<()> {
 
 ## Limits
 
-- Lima cells use the `vz` VM type, so the host is a Mac. A Lima cell cannot run inside another cell yet, and there is no UTM, Windows Sandbox or Hyper-V driver; [the design](docs/design.md#kinds-to-come) says what each would take.
+- Lima cells use the `vz` VM type, so the host is a Mac. A Lima cell cannot run inside another cell yet, and there is no Apple `container`, UTM, Windows Sandbox or Hyper-V driver; [backends](docs/backends.md#next) and [the design](docs/design.md#kinds-to-come) say what each would take.
+- A process cell shares its host's kernel, has no network, and has no limit on CPU, memory or disk.
 - A VM is a strong wall, not a perfect one: a flaw in the hypervisor reaches the host. A container is a weaker wall than a VM: a flaw in gVisor, or in the parent's kernel for a container under runc, gives root in the parent VM, and root there can lift the parent's firewall and reach the host's loopback.
 - A wall is a label. Adytum keeps walls apart and never learns what one means, so who may use a wall is decided by whatever drives Adytum.
 - Adytum acts for the person who runs it. Anyone who can run commands as you can run `adytum` as you.

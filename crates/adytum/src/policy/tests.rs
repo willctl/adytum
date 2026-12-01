@@ -396,3 +396,26 @@ proptest! {
         prop_assert!(check_create(&s, &[]).is_ok());
     }
 }
+
+#[test]
+fn a_process_cell_is_always_sealed() {
+    let mut s = spec("adytum-p", "wall_a");
+    s.kind = Kind::Bubblewrap;
+    assert_eq!(code(check_spec(&s)), RefusalCode::ProcessCellOpen);
+    s.sealed = true;
+    assert!(check_spec(&s).is_ok());
+}
+
+#[test]
+fn only_a_lima_cell_made_with_bubblewrap_holds_a_bubblewrap_cell() {
+    let mut parent = host("adytum-h", "wall_a");
+    let mut child = spec("adytum-b", "wall_a");
+    child.kind = Kind::Bubblewrap;
+    child.sealed = true;
+    child.parent = Some(name("adytum-h"));
+    assert_eq!(code(check_create(&child, std::slice::from_ref(&parent))), RefusalCode::ParentCannotHost);
+    if let Kind::Lima(options) = &mut parent.spec.kind {
+        options.bubblewrap = true;
+    }
+    assert!(check_create(&child, &[parent]).is_ok());
+}

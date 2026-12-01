@@ -1,4 +1,4 @@
-#[cfg(any(feature = "lima", feature = "container"))]
+#[cfg(any(feature = "lima", feature = "container", feature = "bubblewrap", feature = "microsandbox"))]
 pub mod copy;
 
 use std::path::Path;
@@ -12,7 +12,7 @@ use async_trait::async_trait;
 /// NUL byte or a variable name `env` would misread.
 /// The program, once the command has one, no NUL byte, and only variable
 /// names a shell would take.
-#[cfg(any(feature = "lima", feature = "openshell", feature = "container"))]
+#[cfg(any(feature = "lima", feature = "openshell", feature = "container", feature = "bubblewrap", feature = "microsandbox"))]
 pub(crate) fn check_command<'a>(argv: &'a [String], env: &[(String, String)]) -> Result<&'a String, Error> {
     let refuse = |what: String| Err(Error::Unsupported { what });
     let Some(program) = argv.first() else { return refuse("an empty command".to_owned()) };
@@ -41,7 +41,7 @@ pub(crate) fn command_line(argv: &[String], env: &[(String, String)]) -> Result<
     Ok(std::iter::once("env".to_owned()).chain(env.iter().map(|(k, v)| format!("{k}={v}"))).chain(argv.iter().cloned()).collect())
 }
 
-#[cfg(any(feature = "lima", feature = "container"))]
+#[cfg(any(feature = "lima", feature = "container", feature = "bubblewrap", feature = "microsandbox"))]
 pub(crate) fn check_guest_path(path: &str) -> Result<(), Error> {
     let bad = |rule: &'static str| Error::BadPath { path: path.to_owned(), rule };
     if !path.starts_with('/') {
