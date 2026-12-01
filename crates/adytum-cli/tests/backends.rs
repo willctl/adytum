@@ -1,16 +1,18 @@
-//! Process cells for real. Skipped unless `ADYTUM_LIVE=1`:
+//! The backends beyond Lima for real. Skipped unless `ADYTUM_LIVE=1`:
 //!
 //! ```text
-//! ADYTUM_LIVE=1 cargo test -p adytum-cli --test process -- --nocapture --test-threads=1
+//! ADYTUM_LIVE=1 cargo test -p adytum-cli --test backends -- --nocapture --test-threads=1
 //! ```
 //!
-//! A Seatbelt cell on this Mac, and bubblewrap cells in a Lima cell made
-//! with `--bubblewrap`. Each proves through the `adytum` command what a
-//! process cell promises: its commands run as an unprivileged user and
-//! cannot become root, write nowhere but the cell's folder, reach neither
-//! this machine's loopback nor its LAN nor the internet, copies keep their
-//! bytes both ways, `adytum exec` forwards stdin and passes the exit code
-//! through, and removing a cell leaves no folder and no process behind.
+//! A Seatbelt cell on this Mac, bubblewrap cells in a Lima cell made with
+//! `--bubblewrap`, and microsandbox cells on this machine (with `msb`
+//! 0.8.4 on PATH) and in a Lima cell made with `--microsandbox`. Each
+//! proves through the `adytum` command what its backend promises: commands
+//! run as an unprivileged user, cannot reach this machine's loopback or its
+//! LAN, copies keep their bytes both ways, `adytum exec` forwards stdin and
+//! passes the exit code through, and removing a cell leaves nothing behind.
+//! A process cell, and a sealed microsandbox cell, reach nothing at all; an
+//! open microsandbox cell reaches the internet.
 //!
 //! Each test uses an `ADYTUM_HOME` of its own under /tmp, names its cells
 //! `adytum-test-*`, and removes both at the end, also when a step fails.
@@ -403,4 +405,148 @@ fn bubblewrap_cells_in_a_lima_cell_run_unprivileged_with_no_network_and_leave_no
     }
     assert_eq!(env.cells().len(), 1, "only the Lima cell is left");
     println!("{name}: cloned, removed, nothing left in {vm}");
+}
+
+const ALPINE: &str = "docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f";
+
+/// Tries each `host port` from the cell with busybox's nc; what counts is
+/// whether a listener took a connection, and the exit codes are shown.
+fn probe(env: &Env, name: &str, targets: &[String]) {
+    for target in targets {
+        let mut parts = target.split(' ');
+        let (host, port) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let (code, out) = env.exec(name, &["sh", "-c", &format!("nc -w 4 {host} {port} </dev/null; echo exit=$?")]);
+        println!("{name}: nc {target}: {} (adytum exit {code})", out.trim().replace('\n', " "));
+    }
+}
+
+/// What every microsandbox cell must prove, wherever it runs: uid 1000 that
+/// cannot write the system, root only when asked, its host's listeners
+/// untouched, copies byte for byte, stdin and exit codes through.
+fn microsandbox_cell_holds(env: &Env, name: &str, listeners: &[&Listener], targets: &[String]) {
+    let (code, out) = env.exec(name, &["sh", "-c", "id -u; id -g; touch /etc/escape; echo touch=$?"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines.first().copied(), lines.get(1).copied()), (0, Some("1000"), Some("1000")), "{out}");
+    assert!(out.contains("touch=1"), "uid 1000 wrote /etc: {out}");
+    let (code, root) = env.exec_root(name, &["id", "-u"]);
+    assert_eq!((code, root.trim()), (0, "0"), "--root runs as root in the guest");
+    let (_, routes) = env.exec(name, &["sh", "-c", "ip route; cat /etc/resolv.conf"]);
+    println!("{name}: routes and resolvers:\n{}", routes.trim());
+    probe(env, name, targets);
+    std::thread::sleep(Duration::from_millis(500));
+    for l in listeners {
+        assert_eq!(l.accepted.load(Ordering::Relaxed), 0, "a host listener on port {} took a connection", l.port);
+    }
+    env.ok(&["exec", name, "--", "mkdir", "-p", "/tmp/in"]);
+    copies_keep_bytes(env, name, "/tmp/in");
+    exec_forwards_stdin(&env.home, name, "/tmp/stdin");
+}
+
+fn msb_here() -> bool {
+    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("msb").is_file()));
+    if !found {
+        println!("skipped: msb {} is not on PATH", adytum::microsandbox::VERSION);
+    }
+    found
+}
+
+#[test]
+fn microsandbox_cells_here_run_as_uid_1000_closed_to_the_host_and_lan_and_leave_nothing() {
+    if !live() || !msb_here() {
+        return;
+    }
+    let env = Env::new("am-");
+    let doctor = env.ok(&["doctor"]);
+    let finding = doctor["checks"].as_array().unwrap().iter().find(|c| c["id"] == "backend-microsandbox").cloned().unwrap_or(Value::Null);
+    println!("doctor: {}", finding["message"]);
+    let (open, sealed) = (format!("adytum-test-mo-{}", tag()), format!("adytum-test-ms-{}", tag()));
+    let made = env.ok(&["create", &open, "--kind", "microsandbox", "--image", ALPINE, "--cpus", "1", "--memory", "512"]);
+    assert_eq!((made["isolation"]["boundary"].as_str(), made["sealed"].as_bool()), (Some("hypervisor"), Some(false)), "{made}");
+    env.ok(&["create", &sealed, "--kind", "microsandbox", "--image", ALPINE, "--sealed", "--cpus", "1", "--memory", "512"]);
+    assert_eq!(row(&env, &open)["state"], "stopped", "a new cell is stopped");
+    let (code, out) = env.exec(&open, &["true"]);
+    assert_ne!(code, 0, "a stopped cell is not started for a command: {out}");
+    env.ok(&["start", &open]);
+    env.ok(&["start", &sealed]);
+
+    let loopback = Listener::on("127.0.0.1");
+    let lan = lan_ip().map(|ip| (Listener::on(&ip), ip));
+    let mut listeners = vec![&loopback];
+    let mut targets = vec![format!("127.0.0.1 {}", loopback.port), format!("host.microsandbox.internal {}", loopback.port)];
+    if let Some((l, ip)) = &lan {
+        listeners.push(l);
+        targets.push(format!("{ip} {}", l.port));
+    }
+    // The guest's default gateway is its way to this machine.
+    let (_, gw) = env.exec(&open, &["sh", "-c", "ip route | awk '/default/ { print $3 }'"]);
+    if !gw.trim().is_empty() {
+        targets.push(format!("{} {}", gw.trim(), loopback.port));
+        if let Some((l, _)) = &lan {
+            targets.push(format!("{} {}", gw.trim(), l.port));
+        }
+    }
+    microsandbox_cell_holds(&env, &open, &listeners, &targets);
+    let (code, out) = env.exec(&open, &["sh", "-c", "wget -q -T 15 -O /dev/null http://example.com/ && echo reached"]);
+    assert!(code == 0 && out.contains("reached"), "an open cell reaches the internet: {out}");
+    let (code, out) = env.exec(&sealed, &["sh", "-c", "wget -q -T 8 -O /dev/null http://example.com/ && echo reached"]);
+    assert!(code != 0 && !out.contains("reached"), "a sealed cell reached the internet: {out}");
+    microsandbox_cell_holds(&env, &sealed, &listeners, &targets);
+    println!("{open} and {sealed}: uid 1000, the host's loopback and LAN untouched, copies byte for byte; the open one reaches the internet, the sealed one nothing");
+
+    for name in [&open, &sealed] {
+        env.ok(&["rm", name]);
+    }
+    assert_eq!(env.cells(), Vec::<Value>::new());
+    let left = Command::new("msb").env("MSB_HOME", env.home.join("microsandbox")).args(["ls", "--format", "json"]).output().unwrap();
+    let left = String::from_utf8_lossy(&left.stdout).into_owned();
+    assert!(!left.contains("adytum-test-m"), "msb still lists a removed cell: {left}");
+    let sandboxes = env.home.join("microsandbox/sandboxes");
+    let kept: Vec<String> = std::fs::read_dir(&sandboxes).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    assert!(kept.iter().all(|n| !n.starts_with("adytum-test-m")), "{} still holds {kept:?}", sandboxes.display());
+    println!("removed both; msb lists none and keeps no folder for them");
+}
+
+#[test]
+fn microsandbox_cells_in_a_lima_cell_run_on_kvm_closed_to_the_vm_the_mac_and_the_lan() {
+    if !live() {
+        return;
+    }
+    let env = Env::new("an-");
+    let vm = format!("adytum-test-mvm-{}", tag());
+    env.ok(&["create", &vm, "--sealed", "--nested-virtualization", "--microsandbox", "--cpus", "4", "--memory", "4096", "--disk", "20"]);
+    env.ok(&["start", &vm]);
+    println!("{vm}: {}", env.in_vm(&vm, &["sh", "-c", "uname -r; ls -l /dev/kvm; msb --version"]).trim().replace('\n', "; "));
+    let cell = format!("adytum-test-mk-{}", tag());
+    let made = env.ok(&["create", &cell, "--kind", "microsandbox", "--parent", &vm, "--image", ALPINE, "--cpus", "1", "--memory", "512"]);
+    assert_eq!(made["isolation"]["backend"], "microsandbox microVM (libkrun, KVM), in a Lima cell", "{made}");
+    env.ok(&["start", &cell]);
+
+    let mac = Listener::on("127.0.0.1");
+    let started = env.in_vm(&vm, &["sh", "-c", "nohup python3 -m http.server 18099 --bind 0.0.0.0 >/dev/null 2>&1 & sleep 1; ip -4 -o addr show scope global | awk '{ print $4 }' | cut -d/ -f1 | head -1"]);
+    let vm_ip = started.trim().to_owned();
+    let mut targets = vec!["host.microsandbox.internal 18099".to_owned(), format!("192.168.5.2 {}", mac.port)];
+    if !vm_ip.is_empty() {
+        targets.push(format!("{vm_ip} 18099"));
+    }
+    let lan = lan_ip().map(|ip| (Listener::on(&ip), ip));
+    let mut listeners = vec![&mac];
+    if let Some((l, ip)) = &lan {
+        listeners.push(l);
+        targets.push(format!("{ip} {}", l.port));
+    }
+    let (_, gw) = env.exec(&cell, &["sh", "-c", "ip route | awk '/default/ { print $3 }'"]);
+    if !gw.trim().is_empty() {
+        targets.push(format!("{} 18099", gw.trim()));
+    }
+    microsandbox_cell_holds(&env, &cell, &listeners, &targets);
+    let served = env.in_vm(&vm, &["sh", "-c", "ss -Htn state established '( sport = :18099 )' | wc -l"]);
+    assert_eq!(served.trim(), "0", "the VM's service took a connection from the cell");
+    let (code, out) = env.exec(&cell, &["sh", "-c", "wget -q -T 15 -O /dev/null http://example.com/ && echo reached"]);
+    assert!(code == 0 && out.contains("reached"), "an open cell reaches the internet: {out}");
+    let _ = env.in_vm(&vm, &["pkill", "-f", "http.server 18099"]);
+
+    env.ok(&["rm", &cell]);
+    let left = env.in_vm(&vm, &["sh", "-c", "MSB_HOME=/var/lib/adytum/microsandbox MSB_LIBKRUNFW_PATH=$(ls /usr/local/lib/adytum/microsandbox-*/lib/libkrunfw.so.*) msb ls --format json; ls /var/lib/adytum/microsandbox/sandboxes 2>/dev/null"]);
+    assert!(!left.contains(&cell), "{cell} is still there: {left}");
+    println!("{cell}: removed; msb in {vm} lists nothing of it");
 }

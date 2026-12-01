@@ -21,7 +21,7 @@ ADYTUM_LIVE=1 cargo test -p adytum-cli --test live -- --nocapture --test-threads
 ADYTUM_LIVE=1 cargo test -p adytum-cli --test firewall -- --nocapture --test-threads=1
 ADYTUM_LIVE=1 cargo test -p adytum-cli --test nest -- --nocapture --test-threads=1
 ADYTUM_LIVE=1 cargo test -p adytum-cli --test desktop -- --nocapture --test-threads=1
-ADYTUM_LIVE=1 cargo test -p adytum-cli --test process -- --nocapture --test-threads=1
+ADYTUM_LIVE=1 cargo test -p adytum-cli --test backends -- --nocapture --test-threads=1
 ```
 
 ## Rules
