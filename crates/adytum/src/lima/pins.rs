@@ -20,18 +20,31 @@ pub fn image_names() -> Vec<String> {
     all().into_iter().map(|(n, _)| n).collect()
 }
 
-/// The gVisor release a Lima cell that holds containers installs: its
-/// archive, and the sha256 the guest checks it against before unpacking.
+/// A release a Lima cell installs at boot: its archive, and the sha256 the
+/// guest checks it against before unpacking.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GvisorPin {
+pub struct ReleasePin {
     pub version: String,
     pub location: String,
     pub digest: String,
 }
 
-pub fn gvisor(arch: Arch) -> Option<GvisorPin> {
+/// The gVisor release a Lima cell that holds containers installs.
+pub type GvisorPin = ReleasePin;
+
+pub fn gvisor(arch: Arch) -> Option<ReleasePin> {
+    release("gvisor", arch)
+}
+
+/// The microsandbox release a Lima cell that holds microsandbox cells
+/// installs, the version [`crate::microsandbox::VERSION`] the driver speaks.
+pub fn microsandbox(arch: Arch) -> Option<ReleasePin> {
+    release("microsandbox", arch)
+}
+
+fn release(tool: &str, arch: Arch) -> Option<ReleasePin> {
     let value = serde_json::from_str::<serde_json::Value>(PINS).ok()?;
-    let gvisor = value.get("gvisor")?;
+    let gvisor = value.get(tool)?;
     let key = match arch {
         Arch::Aarch64 => "aarch64",
         Arch::X86_64 => "x86_64",
@@ -42,7 +55,7 @@ pub fn gvisor(arch: Arch) -> Option<GvisorPin> {
     // The same checks an image pin gets.
     ImagePin::new(location.clone(), digest.clone(), arch).ok()?;
     let version_ok = !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.');
-    version_ok.then_some(GvisorPin { version, location, digest })
+    version_ok.then_some(ReleasePin { version, location, digest })
 }
 
 #[cfg(test)]
@@ -62,6 +75,15 @@ mod tests {
             assert!(parsed.location.starts_with("https://"), "{name}: a pin is fetched over https");
         }
         assert_eq!(all().len(), images.len(), "a pin failed to load");
+    }
+
+    #[test]
+    fn microsandbox_is_pinned_from_its_own_release_at_the_drivers_version() {
+        for arch in [Arch::Aarch64, Arch::X86_64] {
+            let pin = microsandbox(arch).unwrap();
+            assert_eq!(pin.version, crate::microsandbox::VERSION);
+            assert!(pin.location.starts_with(&format!("https://github.com/superradcompany/microsandbox/releases/download/v{}/microsandbox-linux-", pin.version)), "{pin:?}");
+        }
     }
 
     #[test]

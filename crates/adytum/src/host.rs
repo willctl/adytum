@@ -96,7 +96,9 @@ pub trait Drivers: Send + Sync {
 /// The drivers the command uses: Lima VMs on this machine under
 /// `lima_home`; containers through `docker` on this machine and through
 /// `nerdctl` in a Lima cell; Seatbelt cells on a Mac and bubblewrap cells on
-/// Linux, in folders beside `lima_home`; and bubblewrap cells in a Lima cell.
+/// Linux, in folders beside `lima_home`; microsandbox cells with a
+/// microsandbox home beside `lima_home`; and bubblewrap and microsandbox
+/// cells in a Lima cell.
 #[cfg(feature = "lima")]
 #[derive(Debug, Clone)]
 pub struct SystemDrivers {
@@ -157,6 +159,14 @@ impl Drivers for SystemDrivers {
             (KindName::Bubblewrap, host @ Host::Cell { .. }) => Ok(Arc::new(crate::bubblewrap::Bubblewrap::in_cell(host.runner()))),
             #[cfg(not(feature = "bubblewrap"))]
             (KindName::Bubblewrap, Host::Cell { .. }) => Err(unsupported("bubblewrap cells in a build without the bubblewrap feature")),
+            #[cfg(all(feature = "microsandbox", unix))]
+            (KindName::Microsandbox, Host::Machine) => Ok(Arc::new(crate::microsandbox::Microsandbox::system(&self.process_root(kind))?)),
+            #[cfg(feature = "microsandbox")]
+            (KindName::Microsandbox, host @ Host::Cell { .. }) => Ok(Arc::new(crate::microsandbox::Microsandbox::in_cell(host.runner()))),
+            #[cfg(not(all(feature = "microsandbox", unix)))]
+            (KindName::Microsandbox, Host::Machine) => Err(unsupported("microsandbox cells here (they need a Mac or Linux, and a build with the microsandbox feature)")),
+            #[cfg(not(feature = "microsandbox"))]
+            (KindName::Microsandbox, Host::Cell { .. }) => Err(unsupported("microsandbox cells in a build without the microsandbox feature")),
         }
     }
 

@@ -43,6 +43,10 @@ pub struct Machine {
     /// Whether the kernel lets only programs AppArmor names make user
     /// namespaces, as Ubuntu 24.04 and later do.
     pub userns_restricted: bool,
+    /// What `msb --version` says, such as `0.8.4`.
+    pub msb: Option<String>,
+    /// Whether `/dev/kvm` is here, which microsandbox needs on Linux.
+    pub kvm: bool,
 }
 
 /// The oldest bubblewrap with `--disable-userns`, which Adytum passes.
@@ -152,6 +156,8 @@ pub async fn gather() -> Machine {
     let os = std::env::consts::OS;
     let sandbox_exec = os == "macos" && Path::new("/usr/bin/sandbox-exec").is_file();
     let bwrap = if os == "linux" { ask("bwrap", vec!["--version".to_owned()]).await.and_then(|text| version(&text)) } else { None };
+    let msb = ask("msb", vec!["--version".to_owned()]).await.and_then(|text| version(&text));
+    let kvm = Path::new("/dev/kvm").exists();
     let userns_restricted = std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").is_ok_and(|v| v.trim() == "1");
     Machine {
         limactl,
@@ -166,6 +172,8 @@ pub async fn gather() -> Machine {
         sandbox_exec,
         bwrap,
         userns_restricted,
+        msb,
+        kvm,
     }
 }
 
@@ -195,6 +203,7 @@ pub fn checks(machine: &Machine) -> Vec<Finding> {
     out.push(nested_virtualization(machine.chip.as_deref(), machine.macos.as_deref()));
     out.push(seatbelt(machine));
     out.push(bubblewrap(machine));
+    out.push(microsandbox(machine));
     out.push(backends(machine));
     out.push(disk(machine.free_bytes));
     out.extend(ledger(&machine.ledger));
@@ -312,6 +321,32 @@ fn bubblewrap(machine: &Machine) -> Finding {
     Finding::ok(id, format!("bubblewrap cells can run here with bwrap {version}: each command gets namespaces of its own and no network; they share this machine's kernel."))
 }
 
+fn microsandbox(machine: &Machine) -> Finding {
+    let id = "backend-microsandbox";
+    let known = crate::microsandbox::VERSION;
+    let Some(version) = machine.msb.as_deref() else {
+        return Finding::ok(
+            id,
+            format!("msb was not found, so microsandbox cells cannot run on this machine; install microsandbox {known} from its GitHub release to make them. Lima cells made with --microsandbox install it for theirs."),
+        );
+    };
+    if version != known {
+        return Finding::warn(
+            id,
+            format!("msb {version} is not the version Adytum speaks ({known}); microsandbox refuses a mismatched runtime and changes its commands between versions."),
+            format!("Install microsandbox {known}."),
+        );
+    }
+    if machine.os == "linux" && !machine.kvm {
+        return Finding::warn(
+            id,
+            format!("msb {version} is here, but /dev/kvm is not, so its microVMs cannot start."),
+            "Run on a machine or VM with KVM, such as a Lima cell made with --nested-virtualization.",
+        );
+    }
+    Finding::ok(id, format!("microsandbox cells can run here with msb {version}: a microVM each, with the public internet only, or no network when sealed."))
+}
+
 /// Which kinds of cell this machine can make, from the findings above, in
 /// one line a person can read.
 fn backends(machine: &Machine) -> Finding {
@@ -323,6 +358,9 @@ fn backends(machine: &Machine) -> Finding {
     }
     if machine.os == "macos" && machine.sandbox_exec {
         kinds.push("Seatbelt cells (a profile, this Mac's kernel)");
+    }
+    if machine.msb.as_deref() == Some(crate::microsandbox::VERSION) && (machine.os != "linux" || machine.kvm) {
+        kinds.push("microsandbox cells (microVMs)");
     }
     if machine.os == "linux" && machine.bwrap.is_some() && !machine.userns_restricted {
         kinds.push("bubblewrap cells (namespaces, this machine's kernel)");

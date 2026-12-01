@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use adytum::{Cell, CellName, CellSpec, CellState, ContainerOptions, GuestUser, Kind, LimaOptions, OciImage, Port, Resources, Runtime, Wall};
+use adytum::{Cell, CellName, CellSpec, CellState, ContainerOptions, GuestUser, Kind, LimaOptions, MicrosandboxOptions, OciImage, Port, Resources, Runtime, Wall};
 use adytum::{Cells, ExecOpts, Report};
 use serde_json::{json, Value};
 
@@ -105,7 +105,14 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
             let image_name = args.image.as_deref().unwrap_or(adytum::lima::DEFAULT_IMAGE);
             let image = adytum::lima::image(image_name)
                 .ok_or_else(|| usage(format!("There is no image named {image_name:?}."), format!("Use one of: {}.", adytum::lima::image_names().join(", "))))?;
-            Kind::Lima(LimaOptions { image, containers: args.containers, nested_virtualization: args.nested_virtualization, desktop: args.desktop, bubblewrap: args.bubblewrap })
+            Kind::Lima(LimaOptions {
+                image,
+                containers: args.containers,
+                nested_virtualization: args.nested_virtualization,
+                desktop: args.desktop,
+                bubblewrap: args.bubblewrap,
+                microsandbox: args.microsandbox,
+            })
         }
         "container" => {
             lima_flags(args)?;
@@ -118,6 +125,16 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
                 Some(other) => return Err(usage(format!("There is no runtime named {other:?}."), "Use --runtime gvisor or --runtime runc.")),
             };
             Kind::Container(ContainerOptions { image, runtime })
+        }
+        "microsandbox" => {
+            lima_flags(args)?;
+            if args.runtime.is_some() {
+                return Err(usage("--runtime is for a container cell.", "Leave --runtime out: a microsandbox cell is a microVM."));
+            }
+            let text = args.image.as_deref().ok_or_else(|| usage("A microsandbox cell needs an image.", "Give --image <reference>@sha256:<digest>."))?;
+            let image: OciImage =
+                text.parse().map_err(|e| usage(format!("{e}."), "Give --image <reference>@sha256:<digest>, such as docker.io/library/alpine:3.22@sha256:<64 hex>."))?;
+            Kind::Microsandbox(MicrosandboxOptions { image })
         }
         word @ ("seatbelt" | "bubblewrap") => {
             lima_flags(args)?;
@@ -141,7 +158,7 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
                 Kind::Bubblewrap
             }
         }
-        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, seatbelt or bubblewrap.")),
+        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, microsandbox, seatbelt or bubblewrap.")),
     };
     let kind_is_process = kind.name().is_process_cell();
     // A cell in a cell keeps its parent's wall, and is sealed if the parent is.
@@ -153,7 +170,7 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
     // A cell in a cell may use what its parent has, unless told less.
     let defaults = parent.map_or_else(Resources::default, |p| p.spec.resources);
     // A container writes to its parent's disk, so only a Lima cell has a size for one.
-    if args.disk_gib.is_some() && matches!(kind, Kind::Container(_)) {
+    if args.disk_gib.is_some() && matches!(kind, Kind::Container(_) | Kind::Microsandbox(_)) {
         return Err(usage("A container cell has no disk of its own: it uses its parent's.", "Leave out --disk, or give it to the Lima cell."));
     }
     let resources =
@@ -178,7 +195,13 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
 
 /// The switches only a Lima cell takes.
 fn lima_flags(args: &CreateArgs) -> Result<(), Failure> {
-    for (flag, given) in [("containers", args.containers), ("nested-virtualization", args.nested_virtualization), ("desktop", args.desktop), ("bubblewrap", args.bubblewrap)] {
+    for (flag, given) in [
+        ("containers", args.containers),
+        ("nested-virtualization", args.nested_virtualization),
+        ("desktop", args.desktop),
+        ("bubblewrap", args.bubblewrap),
+        ("microsandbox", args.microsandbox),
+    ] {
         if given {
             return Err(usage(format!("--{flag} is for a Lima cell."), format!("Leave --{flag} out, or make a Lima cell.")));
         }

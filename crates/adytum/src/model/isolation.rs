@@ -63,6 +63,12 @@ const SEATBELT_GAPS: &[&str] = &[
     "A program that leaves the cell's folder and detaches can outlive stop and remove, still confined.",
 ];
 
+const MICROSANDBOX_GAPS: &[&str] = &[
+    "A flaw in libkrun or the hypervisor reaches its host.",
+    "Its network policy runs in microsandbox's process on its host, as the user who runs it.",
+    "microsandbox is before 1.0; Adytum pins the version it was tested on.",
+];
+
 const BUBBLEWRAP_GAPS: &[&str] = &[
     "It shares its host's kernel: a kernel flaw is a way out.",
     "It filters no system calls beyond what an unprivileged user namespace allows.",
@@ -125,6 +131,20 @@ impl CellSpec {
                 files: "reads the system's folders; reads and writes only its own home and tmp",
                 gaps: SEATBELT_GAPS,
             },
+            Kind::Microsandbox(_) => Isolation {
+                backend: if nested { "microsandbox microVM (libkrun, KVM), in a Lima cell" } else { "microsandbox microVM (libkrun)" },
+                boundary: Boundary::Hypervisor,
+                user: "uid 1000; root only when the caller asks for it",
+                network: if self.sealed { "none" } else { "the public internet only, through microsandbox's network stack outside the guest" },
+                host_loopback: if self.sealed {
+                    "closed: it has no network"
+                } else {
+                    "closed by microsandbox's network policy, outside the guest, so root in the cell cannot lift it"
+                },
+                lan: if self.sealed { "closed: it has no network" } else { "closed by the same policy, which denies the private, link-local and metadata ranges" },
+                files: "none of this machine's; only what is copied in",
+                gaps: MICROSANDBOX_GAPS,
+            },
             Kind::Bubblewrap => Isolation {
                 backend: if nested { "bubblewrap namespaces, in a Lima cell" } else { "bubblewrap namespaces, on this machine" },
                 boundary: Boundary::SharedKernel,
@@ -168,6 +188,14 @@ mod tests {
         assert_eq!(spec(Kind::Container(options.clone()), Some("adytum-h"), false).isolation().boundary, Boundary::UserSpaceKernel);
         options.runtime = Runtime::Runc;
         assert_eq!(spec(Kind::Container(options), Some("adytum-h"), false).isolation().boundary, Boundary::SharedKernel);
+    }
+
+    #[test]
+    fn an_open_microsandbox_cell_is_closed_outside_its_guest() {
+        let image = format!("a@sha256:{}", "0".repeat(64)).parse().unwrap();
+        let open = spec(Kind::Microsandbox(crate::MicrosandboxOptions { image }), None, false).isolation();
+        assert_eq!(open.boundary, Boundary::Hypervisor);
+        assert!(open.host_loopback.contains("outside the guest") && open.network.contains("public internet"), "{open:?}");
     }
 
     #[test]

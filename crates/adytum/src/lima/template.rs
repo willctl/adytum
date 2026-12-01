@@ -177,7 +177,15 @@ fn script(options: &LimaOptions) -> Result<String, Error> {
     } else {
         None
     };
-    Ok(boot_script(pin.as_ref(), options.desktop, options.bubblewrap))
+    let microsandbox = if options.microsandbox {
+        if !options.nested_virtualization {
+            return Err(unsupported("microsandbox in a Lima cell without nested virtualization (its microVMs need KVM)"));
+        }
+        Some(crate::lima::microsandbox(options.image.arch).ok_or_else(|| unsupported("microsandbox on this architecture: no release is pinned for it"))?)
+    } else {
+        None
+    };
+    Ok(boot_script(pin.as_ref(), options.desktop, options.bubblewrap, microsandbox.as_ref()))
 }
 
 /// Made from the cell's own wall, so a cell only ever joins its wall's network.
@@ -339,6 +347,22 @@ mod tests {
         let provision = edits.iter().find(|e| e.starts_with(".provision = ")).unwrap();
         assert!(provision.contains("sha256sum -c") && provision.contains("table inet adytum"), "{provision}");
         assert!(!clone_edits(&with(false, false)).unwrap().iter().any(|e| e.contains("gvisor")));
+    }
+
+    #[test]
+    fn a_cell_that_holds_microsandbox_cells_needs_nested_virtualization_and_checks_the_release() {
+        let mut s = with(false, false);
+        if let Kind::Lima(options) = &mut s.kind {
+            options.microsandbox = true;
+        }
+        assert!(matches!(render(&s), Err(Error::Unsupported { .. })), "microVMs need KVM");
+        if let Kind::Lima(options) = &mut s.kind {
+            options.nested_virtualization = true;
+        }
+        let text = render(&s).unwrap();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle:?} is missing:\n{text}"));
+        assert!(at("table inet adytum") < at("microsandbox-linux-aarch64.tar.gz") && at("sha256sum -c") < at("tar -x -z"), "{text}");
+        assert!(text.contains("[ -e /dev/kvm ]"));
     }
 
     #[test]

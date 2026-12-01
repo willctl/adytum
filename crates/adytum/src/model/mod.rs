@@ -10,5 +10,5 @@ pub use isolation::{Boundary, Isolation};
 pub(crate) use names::network_digest;
 pub use names::{CellName, GuestUser, NetworkName, OciImage, Wall};
 pub use refusal::{Refusal, RefusalCode};
-pub use spec::{Arch, Cell, CellSpec, CellState, ContainerOptions, ImagePin, Kind, KindName, LimaOptions, Mount, Port, Resources, Runtime};
+pub use spec::{Arch, Cell, CellSpec, CellState, ContainerOptions, ImagePin, Kind, KindName, LimaOptions, MicrosandboxOptions, Mount, Port, Resources, Runtime};
 pub(crate) mod tree;

@@ -23,6 +23,8 @@ pub enum Kind {
     /// A folder on Linux whose commands each run in a bubblewrap sandbox
     /// with namespaces of its own: no network, writes only in its own folder.
     Bubblewrap,
+    /// A libkrun microVM through microsandbox, from a pinned OCI image.
+    Microsandbox(MicrosandboxOptions),
 }
 
 /// A kind without its options: what picks a driver.
@@ -35,6 +37,7 @@ pub enum KindName {
     OpenShell,
     Seatbelt,
     Bubblewrap,
+    Microsandbox,
 }
 
 impl KindName {
@@ -46,6 +49,7 @@ impl KindName {
             KindName::OpenShell => "OpenShell",
             KindName::Seatbelt => "Seatbelt",
             KindName::Bubblewrap => "bubblewrap",
+            KindName::Microsandbox => "microsandbox",
         }
     }
 
@@ -64,6 +68,7 @@ impl Kind {
             Kind::OpenShell => KindName::OpenShell,
             Kind::Seatbelt => KindName::Seatbelt,
             Kind::Bubblewrap => KindName::Bubblewrap,
+            Kind::Microsandbox(_) => KindName::Microsandbox,
         }
     }
 
@@ -72,6 +77,7 @@ impl Kind {
         match (self, child) {
             (Kind::Lima(options), KindName::Container) => options.containers,
             (Kind::Lima(options), KindName::Bubblewrap) => options.bubblewrap,
+            (Kind::Lima(options), KindName::Microsandbox) => options.microsandbox,
             _ => false,
         }
     }
@@ -97,12 +103,22 @@ pub struct LimaOptions {
     /// so the cell can hold bubblewrap cells.
     #[serde(default)]
     pub bubblewrap: bool,
+    /// Installs the pinned microsandbox, so the cell can hold microsandbox
+    /// cells. Needs `nested_virtualization`.
+    #[serde(default)]
+    pub microsandbox: bool,
 }
 
 impl LimaOptions {
     pub fn new(image: ImagePin) -> LimaOptions {
-        LimaOptions { image, containers: false, nested_virtualization: false, desktop: false, bubblewrap: false }
+        LimaOptions { image, containers: false, nested_virtualization: false, desktop: false, bubblewrap: false, microsandbox: false }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MicrosandboxOptions {
+    pub image: OciImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

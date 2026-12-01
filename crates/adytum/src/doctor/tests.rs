@@ -16,6 +16,8 @@ fn fine() -> Machine {
         sandbox_exec: true,
         bwrap: None,
         userns_restricted: false,
+        msb: None,
+        kvm: false,
     }
 }
 
@@ -33,6 +35,20 @@ fn doctor_says_which_backends_run_here_and_what_each_isolates() {
     assert_eq!(get(&tux, "backend-bubblewrap").verdict, Verdict::Ok);
     assert!(get(&tux, "backends").message.contains("bubblewrap cells (namespaces, this machine's kernel)"));
     assert!(get(&tux, "backend-seatbelt").message.contains("need a Mac"));
+}
+
+#[test]
+fn microsandbox_is_named_only_at_the_version_adytum_speaks_and_with_kvm_on_linux() {
+    let v = crate::microsandbox::VERSION.to_owned();
+    let mac = Machine { msb: Some(v.clone()), ..fine() };
+    assert_eq!(get(&mac, "backend-microsandbox").verdict, Verdict::Ok);
+    assert!(get(&mac, "backends").message.contains("microsandbox cells"));
+    assert!(is_warn(&get(&Machine { msb: Some("0.7.0".to_owned()), ..fine() }, "backend-microsandbox")));
+    let no_kvm = Machine { msb: Some(v.clone()), ..linux() };
+    assert!(is_warn(&get(&no_kvm, "backend-microsandbox")));
+    assert!(!get(&no_kvm, "backends").message.contains("microsandbox"));
+    assert_eq!(get(&Machine { kvm: true, ..no_kvm }, "backend-microsandbox").verdict, Verdict::Ok);
+    assert_eq!(get(&fine(), "backend-microsandbox").verdict, Verdict::Ok, "a missing optional backend is information");
 }
 
 #[test]
