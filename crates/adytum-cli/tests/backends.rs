@@ -432,7 +432,13 @@ fn microsandbox_cell_holds(env: &Env, name: &str, listeners: &[&Listener], targe
     assert_eq!((code, root.trim()), (0, "0"), "--root runs as root in the guest");
     let (_, routes) = env.exec(name, &["sh", "-c", "ip route; cat /etc/resolv.conf"]);
     println!("{name}: routes and resolvers:\n{}", routes.trim());
-    probe(env, name, targets);
+    // Its own gateway, the way to its host, at every listener's port.
+    let gateway = routes.lines().find_map(|l| l.strip_prefix("default via ")).and_then(|r| r.split_whitespace().next()).map(str::to_owned);
+    let mut targets = targets.to_vec();
+    for l in listeners {
+        targets.extend(gateway.iter().map(|gw| format!("{gw} {}", l.port)));
+    }
+    probe(env, name, &targets);
     std::thread::sleep(Duration::from_millis(500));
     for l in listeners {
         assert_eq!(l.accepted.load(Ordering::Relaxed), 0, "a host listener on port {} took a connection", l.port);
@@ -440,6 +446,21 @@ fn microsandbox_cell_holds(env: &Env, name: &str, listeners: &[&Listener], targe
     env.ok(&["exec", name, "--", "mkdir", "-p", "/tmp/in"]);
     copies_keep_bytes(env, name, "/tmp/in");
     exec_forwards_stdin(&env.home, name, "/tmp/stdin");
+}
+
+/// Whether the cell gets a real answer from the internet: Cloudflare's
+/// trace names the address asked, which no local refusal does. A sealed
+/// cell's connections are answered by microsandbox's own stack, with a bare
+/// 403 for HTTP, so a connection alone proves nothing.
+fn reaches_internet(env: &Env, name: &str) -> bool {
+    let (_, out) = env.exec(name, &["sh", "-c", "wget -q -T 10 -O - http://1.1.1.1/cdn-cgi/trace 2>&1 | grep -c '^h=1.1.1.1$'"]);
+    out.trim() == "1"
+}
+
+/// Whether a name resolves and its site answers.
+fn resolves_and_fetches(env: &Env, name: &str) -> bool {
+    let (code, out) = env.exec(name, &["sh", "-c", "wget -q -T 15 -O /dev/null http://example.com/ && echo reached"]);
+    code == 0 && out.contains("reached")
 }
 
 fn msb_here() -> bool {
@@ -477,19 +498,9 @@ fn microsandbox_cells_here_run_as_uid_1000_closed_to_the_host_and_lan_and_leave_
         listeners.push(l);
         targets.push(format!("{ip} {}", l.port));
     }
-    // The guest's default gateway is its way to this machine.
-    let (_, gw) = env.exec(&open, &["sh", "-c", "ip route | awk '/default/ { print $3 }'"]);
-    if !gw.trim().is_empty() {
-        targets.push(format!("{} {}", gw.trim(), loopback.port));
-        if let Some((l, _)) = &lan {
-            targets.push(format!("{} {}", gw.trim(), l.port));
-        }
-    }
     microsandbox_cell_holds(&env, &open, &listeners, &targets);
-    let (code, out) = env.exec(&open, &["sh", "-c", "wget -q -T 15 -O /dev/null http://example.com/ && echo reached"]);
-    assert!(code == 0 && out.contains("reached"), "an open cell reaches the internet: {out}");
-    let (code, out) = env.exec(&sealed, &["sh", "-c", "wget -q -T 8 -O /dev/null http://example.com/ && echo reached"]);
-    assert!(code != 0 && !out.contains("reached"), "a sealed cell reached the internet: {out}");
+    assert!(reaches_internet(&env, &open) && resolves_and_fetches(&env, &open), "an open cell reaches the internet by address and by name");
+    assert!(!reaches_internet(&env, &sealed) && !resolves_and_fetches(&env, &sealed), "a sealed cell reached the internet");
     microsandbox_cell_holds(&env, &sealed, &listeners, &targets);
     println!("{open} and {sealed}: uid 1000, the host's loopback and LAN untouched, copies byte for byte; the open one reaches the internet, the sealed one nothing");
 
@@ -513,13 +524,17 @@ fn microsandbox_cells_in_a_lima_cell_run_on_kvm_closed_to_the_vm_the_mac_and_the
     }
     let env = Env::new("an-");
     let vm = format!("adytum-test-mvm-{}", tag());
-    env.ok(&["create", &vm, "--sealed", "--nested-virtualization", "--microsandbox", "--cpus", "4", "--memory", "4096", "--disk", "20"]);
+    // Open, so its open child may reach the internet; a sealed child next to it may not.
+    env.ok(&["create", &vm, "--nested-virtualization", "--microsandbox", "--cpus", "4", "--memory", "4096", "--disk", "20"]);
     env.ok(&["start", &vm]);
     println!("{vm}: {}", env.in_vm(&vm, &["sh", "-c", "uname -r; ls -l /dev/kvm; msb --version"]).trim().replace('\n', "; "));
     let cell = format!("adytum-test-mk-{}", tag());
     let made = env.ok(&["create", &cell, "--kind", "microsandbox", "--parent", &vm, "--image", ALPINE, "--cpus", "1", "--memory", "512"]);
-    assert_eq!(made["isolation"]["backend"], "microsandbox microVM (libkrun, KVM), in a Lima cell", "{made}");
+    assert_eq!((made["isolation"]["backend"].as_str(), made["sealed"].as_bool()), (Some("microsandbox microVM (libkrun, KVM), in a Lima cell"), Some(false)), "{made}");
     env.ok(&["start", &cell]);
+    let sealed = format!("adytum-test-mks-{}", tag());
+    env.ok(&["create", &sealed, "--kind", "microsandbox", "--parent", &vm, "--image", ALPINE, "--sealed", "--cpus", "1", "--memory", "512"]);
+    env.ok(&["start", &sealed]);
 
     let mac = Listener::on("127.0.0.1");
     let started = env.in_vm(
@@ -537,19 +552,23 @@ fn microsandbox_cells_in_a_lima_cell_run_on_kvm_closed_to_the_vm_the_mac_and_the
         listeners.push(l);
         targets.push(format!("{ip} {}", l.port));
     }
-    let (_, gw) = env.exec(&cell, &["sh", "-c", "ip route | awk '/default/ { print $3 }'"]);
-    if !gw.trim().is_empty() {
-        targets.push(format!("{} 18099", gw.trim()));
+    for c in [&cell, &sealed] {
+        let (_, gw) = env.exec(c, &["sh", "-c", "ip route | awk '/default/ { print $3 }'"]);
+        let mut mine = targets.clone();
+        if !gw.trim().is_empty() {
+            mine.push(format!("{} 18099", gw.trim()));
+        }
+        microsandbox_cell_holds(&env, c, &listeners, &mine);
     }
-    microsandbox_cell_holds(&env, &cell, &listeners, &targets);
     let served = env.in_vm(&vm, &["sh", "-c", "ss -Htn state established '( sport = :18099 )' | wc -l"]);
-    assert_eq!(served.trim(), "0", "the VM's service took a connection from the cell");
-    let (code, out) = env.exec(&cell, &["sh", "-c", "wget -q -T 15 -O /dev/null http://example.com/ && echo reached"]);
-    assert!(code == 0 && out.contains("reached"), "an open cell reaches the internet: {out}");
+    assert_eq!(served.trim(), "0", "the VM's service took a connection from a cell");
+    assert!(reaches_internet(&env, &cell) && resolves_and_fetches(&env, &cell), "an open cell reaches the internet by address and by name");
+    assert!(!reaches_internet(&env, &sealed) && !resolves_and_fetches(&env, &sealed), "a sealed cell reached the internet");
     let _ = env.in_vm(&vm, &["pkill", "-f", "http.server 18099"]);
 
+    env.ok(&["rm", &sealed]);
     env.ok(&["rm", &cell]);
     let left = env.in_vm(&vm, &["sh", "-c", "MSB_HOME=/var/lib/adytum/microsandbox MSB_LIBKRUNFW_PATH=$(ls /usr/local/lib/adytum/microsandbox-*/lib/libkrunfw.so.*) msb ls --format json; ls /var/lib/adytum/microsandbox/sandboxes 2>/dev/null"]);
-    assert!(!left.contains(&cell), "{cell} is still there: {left}");
+    assert!(!left.contains(&cell) && !left.contains(&sealed), "a removed cell is still there: {left}");
     println!("{cell}: removed; msb in {vm} lists nothing of it");
 }

@@ -29,7 +29,6 @@ Lima and microsandbox are the VM tier; Seatbelt and bubblewrap are the process t
 
 ## Next
 
-- **microsandbox live tests.** The driver is built and its fake-runner tests pass; the live tests in `crates/adytum-cli/tests/backends.rs` are written and have not run here yet, so treat it as unproven until they pass.
 - **Apple `container`** for a VM per container on macOS 26. Strong and well kept, but its only way to close the LAN is `--network none`, and it installs from a signed package that needs an administrator.
 - **Lima 2.3**, whose `networkOpts.hostLoopback: false` closes the host's loopback outside the guest on `vz`. The LAN still needs the guest's guard.
 
@@ -103,4 +102,4 @@ How it works, from the 0.8.4 reference ([commands](https://github.com/superradco
 - List: `msb ls --format json --label adytum=1` gives name and status, with no labels, so the driver proves one cell's id with `msb ls --label adytum.cell=<id>` before `msb rm --force`.
 - Clone: refused. `msb fork` needs a running source, and a stopped copy needs a snapshot (`msb snap`).
 - In a Lima cell made with `--microsandbox` and `--nested-virtualization`, the boot script installs the pinned Linux release (`microsandbox-linux-<arch>.tar.gz`, checked by sha256 before it is unpacked) and the driver runs `msb` there as root, with its home in `/var/lib/adytum/microsandbox`.
-- Live tests (`backends.rs`): commands as uid 1000 that cannot write `/etc`, root only with `--root`, no host listener on the loopback or LAN address reached through `127.0.0.1`, `host.microsandbox.internal` or the gateway, the internet open unless sealed, copies byte for byte, stdin and exit codes through, and nothing left in `MSB_HOME` after remove; on Linux, the same inside a Lima cell, with the VM's own service unreached too.
+- Live tests (`backends.rs`), passing on desk with msb 0.8.4, on macOS and on Linux 6.8 under KVM in a Lima cell: commands as uid 1000 that cannot write `/etc`, root only with `--root`, no host listener on the loopback or LAN address reached through `127.0.0.1`, `host.microsandbox.internal` or the gateway, the internet open unless sealed (a real answer from 1.1.1.1 and a name that resolves; a sealed cell gets neither), copies byte for byte, stdin and exit codes through, and nothing left in `MSB_HOME` after remove; on Linux, the same inside a Lima cell, with the VM's own service unreached too.

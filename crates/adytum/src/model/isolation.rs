@@ -135,7 +135,11 @@ impl CellSpec {
                 backend: if nested { "microsandbox microVM (libkrun, KVM), in a Lima cell" } else { "microsandbox microVM (libkrun)" },
                 boundary: Boundary::Hypervisor,
                 user: "uid 1000; root only when the caller asks for it",
-                network: if self.sealed { "none" } else { "the public internet only, through microsandbox's network stack outside the guest" },
+                network: if self.sealed {
+                    "none: microsandbox denies all its traffic outside the guest"
+                } else {
+                    "the public internet only, through microsandbox's network stack outside the guest"
+                },
                 host_loopback: if self.sealed {
                     "closed: it has no network"
                 } else {
