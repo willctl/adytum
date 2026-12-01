@@ -93,8 +93,10 @@ pub trait Drivers: Send + Sync {
     fn machine_kinds(&self) -> Vec<KindName>;
 }
 
-/// Lima VMs on this machine under `lima_home`, containers through `docker`
-/// on this machine and through `nerdctl` in a Lima cell.
+/// The drivers the command uses: Lima VMs on this machine under
+/// `lima_home`; containers through `docker` on this machine and through
+/// `nerdctl` in a Lima cell; Seatbelt cells on a Mac and bubblewrap cells on
+/// Linux, in folders beside `lima_home`; and bubblewrap cells in a Lima cell.
 #[cfg(feature = "lima")]
 #[derive(Debug, Clone)]
 pub struct SystemDrivers {
@@ -105,9 +107,17 @@ pub struct SystemDrivers {
 #[cfg(feature = "lima")]
 impl SystemDrivers {
     /// `lima_home` is the `LIMA_HOME` for Lima cells, such as
-    /// [`lima_home_in`](crate::lima::lima_home_in) of Adytum's folder.
+    /// [`lima_home_in`](crate::lima::lima_home_in) of Adytum's folder. Process
+    /// cells live in the folder that holds it.
     pub fn new(lima_home: PathBuf) -> SystemDrivers {
         SystemDrivers { lima_home }
+    }
+
+    /// Where the process cells of `kind` live on this machine:
+    /// `<Adytum's folder>/<kind>`.
+    pub fn process_root(&self, kind: KindName) -> PathBuf {
+        let home = self.lima_home.parent().unwrap_or(&self.lima_home);
+        home.join(kind.word().to_ascii_lowercase())
     }
 }
 
@@ -132,15 +142,34 @@ impl Drivers for SystemDrivers {
             #[cfg(not(feature = "container"))]
             (KindName::Container, _) => Err(unsupported("container cells in a build without the container feature")),
             (KindName::OpenShell, _) => Err(unsupported("OpenShell sandboxes here (make an OpenShell driver with its profile instead)")),
+            #[cfg(all(feature = "seatbelt", target_os = "macos"))]
+            (KindName::Seatbelt, Host::Machine) => Ok(Arc::new(crate::seatbelt::Seatbelt::system(&self.process_root(kind))?)),
+            #[cfg(not(all(feature = "seatbelt", target_os = "macos")))]
+            (KindName::Seatbelt, Host::Machine) => Err(unsupported("Seatbelt cells here (they need a Mac, and a build with the seatbelt feature)")),
+            (KindName::Seatbelt, Host::Cell { .. }) => Err(unsupported("a Seatbelt cell inside another cell")),
+            #[cfg(all(feature = "bubblewrap", target_os = "linux"))]
+            (KindName::Bubblewrap, Host::Machine) => Ok(Arc::new(crate::bubblewrap::Bubblewrap::system(&self.process_root(kind))?)),
+            #[cfg(not(all(feature = "bubblewrap", target_os = "linux")))]
+            (KindName::Bubblewrap, Host::Machine) => Err(unsupported("bubblewrap cells on this machine (they need Linux; on a Mac, run them in a Lima cell made with bubblewrap on)")),
+            #[cfg(feature = "bubblewrap")]
+            (KindName::Bubblewrap, host @ Host::Cell { .. }) => Ok(Arc::new(crate::bubblewrap::Bubblewrap::in_cell(host.runner()))),
+            #[cfg(not(feature = "bubblewrap"))]
+            (KindName::Bubblewrap, Host::Cell { .. }) => Err(unsupported("bubblewrap cells in a build without the bubblewrap feature")),
         }
     }
 
     fn machine_kinds(&self) -> Vec<KindName> {
+        let mut kinds = Vec::new();
         if cfg!(unix) {
-            vec![KindName::Lima]
-        } else {
-            vec![]
+            kinds.push(KindName::Lima);
         }
+        if cfg!(all(feature = "seatbelt", target_os = "macos")) {
+            kinds.push(KindName::Seatbelt);
+        }
+        if cfg!(all(feature = "bubblewrap", target_os = "linux")) {
+            kinds.push(KindName::Bubblewrap);
+        }
+        kinds
     }
 }
 
@@ -175,12 +204,19 @@ mod tests {
     #[cfg(feature = "lima")]
     #[test]
     fn the_system_drivers_run_containers_in_lima_and_refuse_what_they_cannot() {
-        let drivers = SystemDrivers::new(std::env::temp_dir().join("adytum-system-drivers"));
+        let drivers = SystemDrivers::new(std::env::temp_dir().join("lima"));
         assert_eq!(drivers.driver(KindName::Lima, Host::Machine).is_ok(), cfg!(unix));
         let parent = Host::Cell { name: "adytum-p".parse().unwrap(), driver: Arc::new(FakeDriver::new()) };
         assert!(matches!(drivers.driver(KindName::Lima, parent.clone()), Err(Error::Unsupported { .. })));
         assert!(matches!(drivers.driver(KindName::OpenShell, Host::Machine), Err(Error::Unsupported { .. })));
         assert_eq!(drivers.driver(KindName::Container, parent).is_ok(), cfg!(feature = "container"));
         assert_eq!(drivers.machine_kinds().contains(&KindName::Lima), cfg!(unix));
+        assert_eq!(drivers.machine_kinds().contains(&KindName::Seatbelt), cfg!(target_os = "macos"));
+        assert_eq!(drivers.machine_kinds().contains(&KindName::Bubblewrap), cfg!(target_os = "linux"));
+        assert_eq!(drivers.process_root(KindName::Seatbelt), std::env::temp_dir().join("seatbelt"));
+        assert_eq!(drivers.driver(KindName::Seatbelt, Host::Machine).is_ok(), cfg!(target_os = "macos"));
+        let parent = Host::Cell { name: "adytum-p".parse().unwrap(), driver: Arc::new(FakeDriver::new()) };
+        assert!(drivers.driver(KindName::Bubblewrap, parent.clone()).is_ok());
+        assert!(matches!(drivers.driver(KindName::Seatbelt, parent), Err(Error::Unsupported { .. })));
     }
 }

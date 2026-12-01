@@ -97,7 +97,6 @@ fn usage(message: impl Into<String>, fix: impl Into<String>) -> Failure {
 }
 
 fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result<CellSpec, Failure> {
-    let lima_only = |flag: &str| usage(format!("--{flag} is for a Lima cell."), format!("Leave --{flag} out, or make a Lima cell."));
     let kind = match args.kind.as_deref().unwrap_or("lima") {
         "lima" => {
             if args.runtime.is_some() {
@@ -106,18 +105,10 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
             let image_name = args.image.as_deref().unwrap_or(adytum::lima::DEFAULT_IMAGE);
             let image = adytum::lima::image(image_name)
                 .ok_or_else(|| usage(format!("There is no image named {image_name:?}."), format!("Use one of: {}.", adytum::lima::image_names().join(", "))))?;
-            Kind::Lima(LimaOptions { image, containers: args.containers, nested_virtualization: args.nested_virtualization, desktop: args.desktop })
+            Kind::Lima(LimaOptions { image, containers: args.containers, nested_virtualization: args.nested_virtualization, desktop: args.desktop, bubblewrap: args.bubblewrap })
         }
         "container" => {
-            if args.containers {
-                return Err(lima_only("containers"));
-            }
-            if args.nested_virtualization {
-                return Err(lima_only("nested-virtualization"));
-            }
-            if args.desktop {
-                return Err(lima_only("desktop"));
-            }
+            lima_flags(args)?;
             let text = args.image.as_deref().ok_or_else(|| usage("A container cell needs an image.", "Give --image <reference>@sha256:<digest>."))?;
             let image: OciImage =
                 text.parse().map_err(|e| usage(format!("{e}."), "Give --image <reference>@sha256:<digest>, such as docker.io/library/alpine:3.22@sha256:<64 hex>."))?;
@@ -128,8 +119,31 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
             };
             Kind::Container(ContainerOptions { image, runtime })
         }
-        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima or --kind container.")),
+        word @ ("seatbelt" | "bubblewrap") => {
+            lima_flags(args)?;
+            let no = |flag: &str| usage(format!("A {word} cell takes no --{flag}."), format!("Leave --{flag} out: a process cell is a folder, with no image, size or network."));
+            for (flag, given) in [
+                ("image", args.image.is_some()),
+                ("runtime", args.runtime.is_some()),
+                ("cpus", args.cpus.is_some()),
+                ("memory", args.memory_mib.is_some()),
+                ("disk", args.disk_gib.is_some()),
+                ("network", args.network.is_some()),
+                ("port", !args.ports.is_empty()),
+            ] {
+                if given {
+                    return Err(no(flag));
+                }
+            }
+            if word == "seatbelt" {
+                Kind::Seatbelt
+            } else {
+                Kind::Bubblewrap
+            }
+        }
+        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, seatbelt or bubblewrap.")),
     };
+    let kind_is_process = kind.name().is_process_cell();
     // A cell in a cell keeps its parent's wall, and is sealed if the parent is.
     let wall = match (&args.wall, parent) {
         (Some(wall), _) => wall.parse::<Wall>().map_err(|e| usage(format!("{e}."), "Write a wall like wall_work."))?,
@@ -139,7 +153,7 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
     // A cell in a cell may use what its parent has, unless told less.
     let defaults = parent.map_or_else(Resources::default, |p| p.spec.resources);
     // A container writes to its parent's disk, so only a Lima cell has a size for one.
-    if args.disk_gib.is_some() && !matches!(kind, Kind::Lima(_)) {
+    if args.disk_gib.is_some() && matches!(kind, Kind::Container(_)) {
         return Err(usage("A container cell has no disk of its own: it uses its parent's.", "Leave out --disk, or give it to the Lima cell."));
     }
     let resources =
@@ -155,10 +169,21 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
         resources,
         ports: loopback_ports(&args.ports),
         mounts: Vec::new(),
-        sealed: args.sealed || parent.is_some_and(|p| p.spec.sealed),
+        // A process cell has no network, so it is always sealed.
+        sealed: args.sealed || parent.is_some_and(|p| p.spec.sealed) || kind_is_process,
         network: args.network.as_deref().map(str::parse).transpose().map_err(|e: adytum::Error| usage(format!("{e}."), "Write a network name like net-home: a-z, 0-9 and -."))?,
         clone_from: None,
     })
+}
+
+/// The switches only a Lima cell takes.
+fn lima_flags(args: &CreateArgs) -> Result<(), Failure> {
+    for (flag, given) in [("containers", args.containers), ("nested-virtualization", args.nested_virtualization), ("desktop", args.desktop), ("bubblewrap", args.bubblewrap)] {
+        if given {
+            return Err(usage(format!("--{flag} is for a Lima cell."), format!("Leave --{flag} out, or make a Lima cell.")));
+        }
+    }
+    Ok(())
 }
 
 fn loopback_ports(ports: &[(u16, u16)]) -> Vec<Port> {
@@ -187,7 +212,7 @@ async fn create(ctx: &Context, err: &mut dyn Write, args: &CreateArgs) -> Result
     let sealed = if spec.sealed { ", sealed" } else { "" };
     let inside = spec.parent.as_ref().map(|p| format!(" in {p}")).unwrap_or_default();
     Ok(session.done(
-        json!({ "name": spec.name, "id": id.to_string(), "state": CellState::Stopped, "wall": spec.wall, "sealed": spec.sealed, "kind": kind_text(&spec.kind), "parent": spec.parent }),
+        json!({ "name": spec.name, "id": id.to_string(), "state": CellState::Stopped, "wall": spec.wall, "sealed": spec.sealed, "kind": kind_text(&spec.kind), "parent": spec.parent, "isolation": spec.isolation() }),
         format!("created {}{inside} ({}{sealed}); start it with `adytum start {}`", spec.name, spec.wall, spec.name),
     ))
 }
@@ -374,7 +399,7 @@ async fn list(ctx: &Context, err: &mut dyn Write) -> Result<Done, Failure> {
     let session = Session::open(ctx, err).await?;
     let cells = session.cells.list()?;
     let rows: Vec<Value> =
-        cells.iter().map(|c| json!({ "name": c.spec.name, "state": c.state, "wall": c.spec.wall, "kind": kind_text(&c.spec.kind), "parent": c.spec.parent })).collect();
+        cells.iter().map(|c| json!({ "name": c.spec.name, "state": c.state, "wall": c.spec.wall, "kind": kind_text(&c.spec.kind), "parent": c.spec.parent, "sealed": c.spec.sealed, "isolation": c.spec.isolation() })).collect();
     let mut lines = Vec::new();
     tree(&cells, None, 0, &mut lines);
     for name in &session.report.unrecorded {
@@ -389,7 +414,8 @@ fn tree(cells: &[Cell], parent: Option<&CellName>, depth: usize, lines: &mut Vec
     for cell in cells.iter().filter(|c| c.spec.parent.as_ref() == parent) {
         let text = |v: Value| v.as_str().map(str::to_owned).unwrap_or_default();
         let (state, kind) = (text(serde_json::to_value(cell.state).unwrap_or(Value::Null)), text(kind_text(&cell.spec.kind)));
-        lines.push(format!("{}{}  {state}  {}  {kind}", "  ".repeat(depth), cell.spec.name, cell.spec.wall));
+        let boundary = text(serde_json::to_value(cell.spec.isolation().boundary).unwrap_or(Value::Null));
+        lines.push(format!("{}{}  {state}  {}  {kind}  {boundary}", "  ".repeat(depth), cell.spec.name, cell.spec.wall));
         if depth < 8 {
             tree(cells, Some(&cell.spec.name), depth + 1, lines);
         }

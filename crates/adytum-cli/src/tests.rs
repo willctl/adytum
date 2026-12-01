@@ -377,13 +377,37 @@ async fn a_container_in_a_cell_keeps_its_wall_and_seal_and_shows_under_it() {
     // In name order, each naming its parent.
     assert_eq!((rows[0]["name"].as_str(), rows[0]["parent"].as_str(), rows[0]["kind"].as_str()), (Some("adytum-test-c"), Some("adytum-test-p"), Some("container")));
     assert_eq!((rows[1]["name"].as_str(), &rows[1]["parent"]), (Some("adytum-test-p"), &Value::Null));
-    assert_eq!(rig.go("ls").await.out, "adytum-test-p  running  wall_x  lima\n  adytum-test-c  stopped  wall_x  container\n");
+    assert_eq!(rig.go("ls").await.out, "adytum-test-p  running  wall_x  lima  hypervisor\n  adytum-test-c  stopped  wall_x  container  user_space_kernel\n");
+    assert_eq!(rows[0]["isolation"]["boundary"], "user_space_kernel");
+    assert_eq!(rows[0]["isolation"]["network"], "none");
+    assert_eq!(rows[1]["isolation"]["backend"], "Lima VM (Apple Virtualization framework)");
     let r = rig.go("exec adytum-test-c --json -- id -u").await;
     assert_eq!(r.json()["stdout"], "id -u");
     assert!(rig.calls().last().is_some_and(|c| c == "exec adytum-test-c id -u"));
     assert_eq!(rig.go("rm adytum-test-p --json").await.json()["removed"], true);
     assert_eq!(rig.calls()[rig.calls().len() - 2..], ["remove adytum-test-c", "remove adytum-test-p"]);
     assert_eq!(rig.go("ls").await.out, "no cells\n");
+}
+
+#[tokio::test]
+async fn a_process_cell_is_sealed_takes_no_size_and_says_what_it_isolates() {
+    let rig = Rig::new("proc");
+    let r = rig.go("create adytum-test-s --kind seatbelt --json").await;
+    assert_eq!(r.code, 0, "{}", r.out);
+    let v = r.json();
+    assert_eq!((v["kind"].as_str(), v["sealed"].as_bool()), (Some("seatbelt"), Some(true)), "a process cell is sealed without asking");
+    assert_eq!(v["isolation"]["boundary"], "shared_kernel");
+    assert!(v["isolation"]["user"].as_str().is_some_and(|u| u.starts_with("you")), "{v}");
+    for line in ["create adytum-test-b --kind bubblewrap --cpus 2", "create adytum-test-b --kind seatbelt --network net-a", "create adytum-test-b --kind bubblewrap --image ubuntu-24.04", "create adytum-test-b --kind seatbelt --containers"] {
+        assert_eq!(rig.go(line).await.code, 2, "{line}");
+    }
+    assert_eq!(rig.go("create adytum-test-h --containers").await.code, 0);
+    let r = rig.go("create adytum-test-b --kind bubblewrap --parent adytum-test-h --json").await;
+    assert_eq!(r.json()["error"]["code"], "parent_cannot_host", "{}", r.out);
+    assert_eq!(rig.go("create adytum-test-h2 --bubblewrap").await.code, 0);
+    let r = rig.go("create adytum-test-b --kind bubblewrap --parent adytum-test-h2 --json").await;
+    assert_eq!(r.code, 0, "{}", r.out);
+    assert_eq!(r.json()["isolation"]["backend"], "bubblewrap namespaces, in a Lima cell");
 }
 
 #[tokio::test]

@@ -13,7 +13,22 @@ pub fn check_spec(spec: &CellSpec) -> Result<(), Refusal> {
     sealed_has_no_mounts(spec)?;
     nested_mounts_nothing(spec)?;
     sealed_containers_run_under_gvisor(spec)?;
-    containers_here_are_sealed(spec)
+    containers_here_are_sealed(spec)?;
+    process_cells_are_sealed(spec)
+}
+
+/// A process cell shares this machine's network stack, and neither Seatbelt
+/// nor bubblewrap can fence off the loopback and the LAN while letting the
+/// internet through, so a process cell has no network at all.
+fn process_cells_are_sealed(spec: &CellSpec) -> Result<(), Refusal> {
+    if spec.kind.name().is_process_cell() && !spec.sealed {
+        return Err(Refusal::new(
+            RefusalCode::ProcessCellOpen,
+            format!("{} would be a {} cell with a network, and a process cell has none.", spec.name, spec.kind.name().word()),
+            "Make it sealed, or make a Lima cell for work that needs a network.",
+        ));
+    }
+    Ok(())
 }
 
 /// A container on this machine with a network reaches the machine: docker's
@@ -181,11 +196,7 @@ fn parent_can_hold_it(spec: &CellSpec, cells: &[Cell]) -> Result<(), Refusal> {
 }
 
 fn kind_word(spec: &CellSpec) -> &'static str {
-    match spec.kind.name() {
-        crate::KindName::Lima => "Lima",
-        crate::KindName::Container => "container",
-        crate::KindName::OpenShell => "OpenShell",
-    }
+    spec.kind.name().word()
 }
 
 fn clone_on_the_same_host(spec: &CellSpec, cells: &[Cell]) -> Result<(), Refusal> {

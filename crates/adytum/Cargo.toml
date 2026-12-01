@@ -10,9 +10,11 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["lima", "container"]
+default = ["lima", "container", "seatbelt", "bubblewrap"]
 lima = []
 container = []
+seatbelt = []
+bubblewrap = []
 openshell = []
 doctor = ["lima"]
 testing = []

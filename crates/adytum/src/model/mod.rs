@@ -1,9 +1,11 @@
 mod ids;
+mod isolation;
 mod names;
 mod refusal;
 mod spec;
 
 pub use ids::CellId;
+pub use isolation::{Boundary, Isolation};
 #[cfg(any(feature = "lima", feature = "container"))]
 pub(crate) use names::network_digest;
 pub use names::{CellName, GuestUser, NetworkName, OciImage, Wall};

@@ -30,6 +30,7 @@ pub struct CreateArgs {
     pub containers: bool,
     pub nested_virtualization: bool,
     pub desktop: bool,
+    pub bubblewrap: bool,
     pub wall: Option<String>,
     pub network: Option<String>,
     pub cpus: Option<u8>,
@@ -71,9 +72,20 @@ Usage:
                        [--cpus N] [--memory MiB] [--disk GiB]
                        [--image ubuntu-24.04] [--port host:guest]...
                        [--containers] [--nested-virtualization] [--desktop]
+                       [--bubblewrap]
                                          (a Lima VM; --containers lets it hold
-                                          container cells, --desktop gives it
-                                          a display at DISPLAY=:99)
+                                          container cells, --bubblewrap lets it
+                                          hold bubblewrap cells, --desktop gives
+                                          it a display at DISPLAY=:99)
+  adytum create <name> --kind seatbelt   (a folder on this Mac whose commands
+                                          run under a Seatbelt profile: no
+                                          network, writes only in its folder)
+  adytum create <name> --kind bubblewrap [--parent <cell>]
+                                         (a folder whose commands run in
+                                          bubblewrap namespaces: no network,
+                                          writes only in its folder; on Linux,
+                                          or in a Lima cell made with
+                                          --bubblewrap)
   adytum create <name> --kind container --image <ref>@sha256:<digest>
                        [--parent <cell>] [--sealed] [--cpus N] [--memory MiB]
                        [--runtime gvisor|runc] [--network net-x]
@@ -114,7 +126,7 @@ Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
 const VALUE_FLAGS: [&str; 11] = ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime"];
-const SWITCHES: [&str; 5] = ["sealed", "containers", "nested-virtualization", "desktop", "root"];
+const SWITCHES: [&str; 6] = ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "root"];
 
 #[derive(Default)]
 struct Raw {
@@ -219,6 +231,7 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
                 containers: has("containers"),
                 nested_virtualization: has("nested-virtualization"),
                 desktop: has("desktop"),
+                bubblewrap: has("bubblewrap"),
                 ..CreateArgs::default()
             };
             for (flag, value) in &raw.values {

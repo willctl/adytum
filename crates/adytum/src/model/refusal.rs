@@ -27,6 +27,9 @@ pub enum RefusalCode {
     OpenContainerHere,
     CloneSourceMissing,
     CloneHasCells,
+    /// A Seatbelt or bubblewrap cell has no network to fence, so it is
+    /// always sealed.
+    ProcessCellOpen,
 }
 
 impl RefusalCode {
@@ -53,6 +56,7 @@ impl RefusalCode {
             Self::OpenContainerHere => "open_container_here",
             Self::CloneSourceMissing => "clone_source_missing",
             Self::CloneHasCells => "clone_has_cells",
+            Self::ProcessCellOpen => "process_cell_open",
         }
     }
 }
@@ -108,6 +112,7 @@ mod tests {
             (RefusalCode::OpenContainerHere, "open_container_here"),
             (RefusalCode::CloneSourceMissing, "clone_source_missing"),
             (RefusalCode::CloneHasCells, "clone_has_cells"),
+            (RefusalCode::ProcessCellOpen, "process_cell_open"),
         ];
         for (code, text) in pairs {
             assert_eq!(code.as_str(), text);

@@ -16,6 +16,12 @@ pub mod doctor;
 pub mod lima;
 #[cfg(feature = "openshell")]
 pub mod openshell;
+#[cfg(any(feature = "seatbelt", feature = "bubblewrap"))]
+mod process;
+#[cfg(feature = "bubblewrap")]
+pub use process::bubblewrap;
+#[cfg(feature = "seatbelt")]
+pub use process::seatbelt;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
