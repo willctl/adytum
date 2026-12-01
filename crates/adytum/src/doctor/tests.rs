@@ -48,6 +48,18 @@ fn microsandbox_is_named_only_at_the_version_adytum_speaks_and_with_kvm_on_linux
 }
 
 #[test]
+fn firecracker_is_named_where_a_lima_cell_can_nest_a_vm() {
+    let mac = get(&fine(), "backend-firecracker");
+    assert!(mac.verdict == Verdict::Ok && mac.message.contains("can run here"), "{mac:?}");
+    assert!(get(&fine(), "backends").message.contains("Firecracker cells in Lima cells"));
+    let old = Machine { chip: Some("Apple M2 Pro".to_owned()), ..fine() };
+    assert!(get(&old, "backend-firecracker").message.contains("cannot run here"));
+    assert!(!get(&old, "backends").message.contains("Firecracker"));
+    let tux = get(&linux(), "backend-firecracker");
+    assert!(tux.verdict == Verdict::Ok && tux.message.contains("need root"), "{tux:?}");
+}
+
+#[test]
 fn an_old_or_fenced_bwrap_warns_with_what_to_do() {
     let old = get(&Machine { bwrap: Some("0.6.1".to_owned()), ..linux() }, "backend-bubblewrap");
     assert!(is_warn(&old) && old.message.contains("0.6.1"), "{old:?}");

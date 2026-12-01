@@ -32,6 +32,7 @@ pub struct CreateArgs {
     pub desktop: bool,
     pub bubblewrap: bool,
     pub microsandbox: bool,
+    pub firecracker: bool,
     pub wall: Option<String>,
     pub network: Option<String>,
     pub cpus: Option<u8>,
@@ -73,11 +74,12 @@ Usage:
                        [--cpus N] [--memory MiB] [--disk GiB]
                        [--image ubuntu-24.04] [--port host:guest]...
                        [--containers] [--nested-virtualization] [--desktop]
-                       [--bubblewrap] [--microsandbox]
+                       [--bubblewrap] [--microsandbox] [--firecracker]
                                          (a Lima VM; --containers lets it hold
-                                          container cells, --bubblewrap and
-                                          --microsandbox (with
-                                          --nested-virtualization) those cells,
+                                          container cells, --bubblewrap,
+                                          --microsandbox and --firecracker (both
+                                          with --nested-virtualization) those
+                                          cells,
                                           --desktop gives it a display at
                                           DISPLAY=:99)
   adytum create <name> --kind microsandbox --image <ref>@sha256:<digest>
@@ -85,6 +87,12 @@ Usage:
                                          (a microVM through msb here, or in
                                           <cell>; an open one reaches the
                                           public internet only)
+  adytum create <name> --kind firecracker --parent <cell> [--sealed]
+                       [--cpus N] [--memory MiB] [--disk GiB]
+                                         (a Firecracker microVM under its
+                                          jailer in <cell>, a Lima cell made
+                                          with --firecracker; an open one
+                                          reaches the internet only)
   adytum create <name> --kind bubblewrap [--parent <cell>]
                                          (a folder whose commands run in
                                           bubblewrap namespaces: no network,
@@ -131,7 +139,7 @@ Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
 const VALUE_FLAGS: [&str; 11] = ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime"];
-const SWITCHES: [&str; 7] = ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "root"];
+const SWITCHES: [&str; 8] = ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "firecracker", "root"];
 
 #[derive(Default)]
 struct Raw {
@@ -238,6 +246,7 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
                 desktop: has("desktop"),
                 bubblewrap: has("bubblewrap"),
                 microsandbox: has("microsandbox"),
+                firecracker: has("firecracker"),
                 ..CreateArgs::default()
             };
             for (flag, value) in &raw.values {

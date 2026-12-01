@@ -112,6 +112,7 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
                 desktop: args.desktop,
                 bubblewrap: args.bubblewrap,
                 microsandbox: args.microsandbox,
+                firecracker: args.firecracker,
             })
         }
         "container" => {
@@ -136,6 +137,24 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
                 text.parse().map_err(|e| usage(format!("{e}."), "Give --image <reference>@sha256:<digest>, such as docker.io/library/alpine:3.22@sha256:<64 hex>."))?;
             Kind::Microsandbox(MicrosandboxOptions { image })
         }
+        "firecracker" => {
+            lima_flags(args)?;
+            let no = |flag: &str| {
+                usage(
+                    format!("A Firecracker cell takes no --{flag}."),
+                    format!("Leave --{flag} out: its kernel and root file system are pinned, and it has no ports or named networks."),
+                )
+            };
+            for (flag, given) in [("image", args.image.is_some()), ("runtime", args.runtime.is_some()), ("network", args.network.is_some()), ("port", !args.ports.is_empty())] {
+                if given {
+                    return Err(no(flag));
+                }
+            }
+            if parent.is_none() {
+                return Err(usage("A Firecracker cell runs inside a Lima cell.", "Give --parent <cell>, a Lima cell made with --firecracker --nested-virtualization."));
+            }
+            Kind::Firecracker
+        }
         "bubblewrap" => {
             lima_flags(args)?;
             let no =
@@ -155,7 +174,7 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
             }
             Kind::Bubblewrap
         }
-        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, microsandbox or bubblewrap.")),
+        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, microsandbox, firecracker or bubblewrap.")),
     };
     let kind_is_process = kind.name().is_process_cell();
     // A cell in a cell keeps its parent's wall, and is sealed if the parent is.
@@ -198,6 +217,7 @@ fn lima_flags(args: &CreateArgs) -> Result<(), Failure> {
         ("desktop", args.desktop),
         ("bubblewrap", args.bubblewrap),
         ("microsandbox", args.microsandbox),
+        ("firecracker", args.firecracker),
     ] {
         if given {
             return Err(usage(format!("--{flag} is for a Lima cell."), format!("Leave --{flag} out, or make a Lima cell.")));

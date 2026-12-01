@@ -108,7 +108,13 @@ pub(crate) const READY: &str = "/run/adytum/ready";
 /// from the pinned archive and checked against its sha256 before anything
 /// is unpacked, then the ready file. A failed step ends the script before
 /// the ready file.
-pub(crate) fn boot_script(gvisor: Option<&crate::lima::GvisorPin>, desktop: bool, bubblewrap: bool, microsandbox: Option<&crate::lima::ReleasePin>) -> String {
+pub(crate) fn boot_script(
+    gvisor: Option<&crate::lima::GvisorPin>,
+    desktop: bool,
+    bubblewrap: bool,
+    microsandbox: Option<&crate::lima::ReleasePin>,
+    firecracker: Option<&crate::lima::FirecrackerPins>,
+) -> String {
     let mut script = provision_script();
     if let Some(pin) = gvisor {
         let hex = pin.digest.strip_prefix("sha256:").unwrap_or(&pin.digest);
@@ -121,6 +127,12 @@ pub(crate) fn boot_script(gvisor: Option<&crate::lima::GvisorPin>, desktop: bool
         let hex = pin.digest.strip_prefix("sha256:").unwrap_or(&pin.digest);
         script.push_str(&MICROSANDBOX.replace("@VERSION@", &pin.version).replace("@URL@", &pin.location).replace("@SHA256@", hex));
     }
+    #[cfg(feature = "firecracker")]
+    if let Some(pins) = firecracker {
+        script.push_str(&firecracker_script(pins));
+    }
+    #[cfg(not(feature = "firecracker"))]
+    let _ = firecracker;
     if desktop {
         script.push_str(&DESKTOP.replace("@USER@", EXEC_USER).replace("@DISPLAY@", DISPLAY).replace("@VNC@", &VNC_PORT.to_string()).replace("@PASS@", VNC_PASSWORD));
     }
@@ -173,6 +185,142 @@ if [ ! -e "$root/bin/msb" ]; then
 fi
 ln -sfn "$root/bin/msb" /usr/local/bin/msb
 install -d -m 0700 /var/lib/adytum/microsandbox
+"#;
+
+fn hex(digest: &str) -> &str {
+    digest.strip_prefix("sha256:").unwrap_or(digest)
+}
+
+/// The Firecracker part with its pins, Adytum's agent, and a stamp of all
+/// of them, so a cell rebuilds its root file system when any changes.
+#[cfg(feature = "firecracker")]
+fn firecracker_script(pins: &crate::lima::FirecrackerPins) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(format!("{FIRECRACKER}{}{}", crate::firecracker::AGENT, pins.rootfs.digest).as_bytes());
+    let stamp = digest.iter().take(8).fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    let arch = pins.release.location.rsplit('-').next().and_then(|tail| tail.strip_suffix(".tgz")).unwrap_or("aarch64");
+    FIRECRACKER
+        .replace("@VERSION@", &pins.release.version)
+        .replace("@ARCH@", arch)
+        .replace("@URL@", &pins.release.location)
+        .replace("@SHA256@", hex(&pins.release.digest))
+        .replace("@KERNEL@", &pins.kernel.version)
+        .replace("@KERNEL_URL@", &pins.kernel.location)
+        .replace("@KERNEL_SHA256@", hex(&pins.kernel.digest))
+        .replace("@ROOTFS_URL@", &pins.rootfs.location)
+        .replace("@ROOTFS_SHA256@", hex(&pins.rootfs.digest))
+        .replace("@STAMP@", &stamp)
+        .replace("@VMM@", &crate::firecracker::VMM_ID.to_string())
+        .replace("@AGENT@", crate::firecracker::AGENT.trim_end())
+}
+
+/// Firecracker and its jailer from the release archive, and the guest kernel
+/// and root file system from Firecracker's CI artifacts, each checked
+/// against its sha256 before it is used. The root file system gets the
+/// cell's user, root's password locked, no ssh or login prompts, and
+/// Adytum's agent, which systemd starts first. The Lima cell forwards and
+/// masquerades the cells' networks, and drops what they send to it or to
+/// each other. It needs KVM, which the cell's nested virtualization gives.
+#[cfg(feature = "firecracker")]
+const FIRECRACKER: &str = r#"
+# Firecracker, for the cell's Firecracker cells.
+[ -e /dev/kvm ] || { echo "adytum: /dev/kvm is missing, so Firecracker cannot run" >&2; exit 1; }
+lib=/usr/local/lib/adytum/firecracker
+if [ "$(cat "$lib/release" 2>/dev/null || true)" != "@VERSION@ @KERNEL@" ]; then
+  dir=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$dir/firecracker.tgz" "@URL@"
+  echo "@SHA256@  $dir/firecracker.tgz" | sha256sum -c --quiet -
+  curl -fsSL --retry 3 -o "$dir/vmlinux" "@KERNEL_URL@"
+  echo "@KERNEL_SHA256@  $dir/vmlinux" | sha256sum -c --quiet -
+  tar -x -z --no-same-owner -f "$dir/firecracker.tgz" -C "$dir"
+  install -d -m 0755 "$lib"
+  install -m 0755 "$dir/release-v@VERSION@-@ARCH@/firecracker-v@VERSION@-@ARCH@" "$lib/firecracker"
+  install -m 0755 "$dir/release-v@VERSION@-@ARCH@/jailer-v@VERSION@-@ARCH@" "$lib/jailer"
+  install -m 0644 "$dir/vmlinux" "$lib/vmlinux"
+  echo "@VERSION@ @KERNEL@" > "$lib/release"
+  rm -r "$dir"
+fi
+# The user the jailer drops Firecracker to.
+getent group adytum-vmm >/dev/null || groupadd --system --gid @VMM@ adytum-vmm
+id -u adytum-vmm >/dev/null 2>&1 || useradd --system --uid @VMM@ --gid @VMM@ --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin adytum-vmm
+[ "$(id -u adytum-vmm)" = @VMM@ ] || { echo "adytum: the user adytum-vmm is not uid @VMM@" >&2; exit 1; }
+state=/var/lib/adytum/firecracker
+install -d -m 0700 "$state" "$state/cells" "$state/jail"
+if [ ! -e "$state/rootfs.@STAMP@" ] || [ ! -e "$state/rootfs.ext4" ]; then
+  dir=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$dir/rootfs.squashfs" "@ROOTFS_URL@"
+  echo "@ROOTFS_SHA256@  $dir/rootfs.squashfs" | sha256sum -c --quiet -
+  r="$dir/root"
+  unsquashfs -q -d "$r" "$dir/rootfs.squashfs" >/dev/null
+  # uid 1000 is the cell's user, with no password and no sudo; root's
+  # password is locked.
+  usermod --prefix "$r" -l cell -d /home/cell ubuntu
+  groupmod --prefix "$r" -n cell ubuntu
+  if [ -d "$r/home/ubuntu" ]; then mv "$r/home/ubuntu" "$r/home/cell"; else install -d "$r/home/cell"; fi
+  chown 1000:1000 "$r/home/cell"
+  chmod 0700 "$r/home/cell"
+  usermod --prefix "$r" -L root
+  [ ! -e "$r/usr/bin/sudo" ] || { echo "adytum: the guest has sudo" >&2; exit 1; }
+  # Nothing listens but the agent: no ssh, no login prompts, and no address
+  # from the MAC.
+  for unit in ssh.service ssh.socket serial-getty@ttyS0.service getty@tty1.service fcnet.service; do
+    ln -sf /dev/null "$r/etc/systemd/system/$unit"
+  done
+  rm -f "$r/etc/systemd/system/sockets.target.wants/ssh.socket" "$r/etc/systemd/system/getty.target.wants/getty@tty1.service"
+  rm -f "$r/etc/resolv.conf"
+  printf 'nameserver 1.1.1.1
+nameserver 8.8.8.8
+' > "$r/etc/resolv.conf"
+  install -d -m 0755 "$r/usr/local/lib/adytum"
+  cat > "$r/usr/local/lib/adytum/agent.py" <<'ADYTUM_AGENT'
+@AGENT@
+ADYTUM_AGENT
+  cat > "$r/etc/systemd/system/adytum-agent.service" <<'UNIT'
+[Unit]
+Description=Adytum's agent
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/adytum/agent.py
+Restart=always
+
+[Install]
+WantedBy=sysinit.target
+UNIT
+  ln -sf ../adytum-agent.service "$r/etc/systemd/system/sysinit.target.wants/adytum-agent.service"
+  truncate -s 2G "$dir/rootfs.ext4"
+  mkfs.ext4 -q -F -d "$r" "$dir/rootfs.ext4"
+  mv "$dir/rootfs.ext4" "$state/rootfs.ext4"
+  find "$state" -maxdepth 1 -name 'rootfs.*' ! -name rootfs.ext4 -delete
+  touch "$state/rootfs.@STAMP@"
+  rm -rf "$dir"
+fi
+# The cells' networks reach the internet through this cell, and never this
+# cell or each other.
+sysctl -q -w net.ipv4.ip_forward=1
+nft -f - <<'RULES'
+table ip adytum_firecracker
+delete table ip adytum_firecracker
+table ip adytum_firecracker {
+  chain input {
+    type filter hook input priority 0; policy accept;
+    iifname "adyfc*" drop
+  }
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    iifname "adyfc*" oifname "adyfc*" drop
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    ip saddr 10.209.0.0/16 oifname != "adyfc*" masquerade
+  }
+}
+RULES
 "#;
 
 /// The display a desktop cell's programs draw on: give them `DISPLAY=:99`.
@@ -259,7 +407,10 @@ mod tests {
     #[test]
     fn the_scripts_are_valid_shell() {
         let pin = crate::lima::gvisor(crate::Arch::Aarch64).unwrap();
-        for script in [boot_script(None, false, false, None), boot_script(Some(&pin), true, true, crate::lima::microsandbox(crate::Arch::Aarch64).as_ref())] {
+        for script in [
+            boot_script(None, false, false, None, None),
+            boot_script(Some(&pin), true, true, crate::lima::microsandbox(crate::Arch::Aarch64).as_ref(), crate::lima::firecracker(crate::Arch::Aarch64).as_ref()),
+        ] {
             let mut sh = std::process::Command::new("sh").arg("-n").stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
             std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes()).unwrap();
             let out = sh.wait_with_output().unwrap();
@@ -270,41 +421,44 @@ mod tests {
     #[test]
     fn gvisor_is_checked_against_its_pin_before_it_is_unpacked_and_installed_once() {
         let pin = crate::lima::gvisor(crate::Arch::Aarch64).unwrap();
-        let script = boot_script(Some(&pin), false, false, None);
+        let script = boot_script(Some(&pin), false, false, None, None);
         let hex = pin.digest.strip_prefix("sha256:").unwrap();
         assert!(script.contains(&format!("echo \"{hex}  $dir/gvisor.tar.zstd\" | sha256sum -c --quiet -")), "{script}");
         assert!(script.contains(&pin.location) && script.contains(&format!("gvisor-{}", pin.version)));
         assert!(at(&script, "sha256sum -c") < at(&script, "tar -x"), "nothing is unpacked before the check");
         assert!(at(&script, "if [ ! -e \"$marker\" ]") < at(&script, "curl"));
         assert!(at(&script, "nft -f /etc/adytum/firewall.nft") < at(&script, "curl"), "the firewall comes first");
-        assert!(!boot_script(None, false, false, None).contains("gvisor"));
+        assert!(!boot_script(None, false, false, None, None).contains("gvisor"));
     }
 
     #[test]
     fn a_desktop_listens_on_the_guests_loopback_only_and_shares_its_screen_only_when_asked() {
-        let script = boot_script(None, true, false, None);
+        let script = boot_script(None, true, false, None, None);
         assert!(script.contains("Xvfb :99 -screen 0 1280x800x24 -nolisten tcp"), "{script}");
         assert!(script.contains("x11vnc -display :99 -localhost -rfbport 5900 -passwdfile /run/adytum/vnc/pass"), "{script}");
         assert!(script.contains("User=cell"), "the cell's user draws on it, not root");
         assert!(script.contains("systemctl enable --now adytum-display.service"));
         assert!(!script.contains("enable --now adytum-vnc"), "the screen share starts only for a view");
         assert!(at(&script, "table inet adytum") < at(&script, "apt-get"), "the firewall comes first");
-        assert!(!boot_script(None, false, false, None).contains("Xvfb"));
+        assert!(!boot_script(None, false, false, None, None).contains("Xvfb"));
     }
 
     #[test]
     fn a_cell_that_holds_bubblewrap_cells_installs_it_after_the_firewall_and_lets_only_bwrap_make_namespaces() {
-        let script = boot_script(None, false, true, None);
+        let script = boot_script(None, false, true, None, None);
         assert!(at(&script, "table inet adytum") < at(&script, "apt-get install -y -q --no-install-recommends bubblewrap"));
         assert!(script.contains("profile adytum-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}"), "{script}");
         assert!(script.contains("command -v setpriv"));
-        assert!(!boot_script(None, false, false, None).contains("bwrap"));
+        assert!(!boot_script(None, false, false, None, None).contains("bwrap"));
     }
 
     #[test]
     fn the_ready_file_is_the_last_step_of_a_script_that_stops_at_the_first_failure() {
         let pin = crate::lima::gvisor(crate::Arch::Aarch64).unwrap();
-        for script in [boot_script(None, false, false, None), boot_script(Some(&pin), true, true, crate::lima::microsandbox(crate::Arch::Aarch64).as_ref())] {
+        for script in [
+            boot_script(None, false, false, None, None),
+            boot_script(Some(&pin), true, true, crate::lima::microsandbox(crate::Arch::Aarch64).as_ref(), crate::lima::firecracker(crate::Arch::Aarch64).as_ref()),
+        ] {
             assert!(script.starts_with("#!/bin/sh\n# Written by adytum. Runs as root at every boot.\nset -eu\n"), "{script}");
             assert!(script.trim_end().ends_with(&format!("touch {READY}")), "{script}");
             assert_eq!(script.matches("#!/bin/sh").count(), 1);

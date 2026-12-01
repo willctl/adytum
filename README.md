@@ -1,10 +1,10 @@
 # Adytum
 
-Adytum makes sealed cells on one machine. A cell is a Lima VM, a microsandbox microVM, a container inside a Lima VM, or a process cell: a folder whose commands each run in a bubblewrap sandbox, on Linux or in a Lima cell. Every cell is behind a wall: a label that keeps it apart from cells with other labels. Programs in a cell cannot reach the host, run as an unprivileged user, and get files only through a copy you start. Every cell says which backend runs it and what it does and does not isolate. Adytum is a Rust library and a command, `adytum`.
+Adytum makes sealed cells on one machine. A cell is a Lima VM, a microsandbox microVM, a Firecracker microVM or a container inside a Lima VM, or a process cell: a folder whose commands each run in a bubblewrap sandbox, on Linux or in a Lima cell. Every cell is behind a wall: a label that keeps it apart from cells with other labels. Programs in a cell cannot reach the host, run as an unprivileged user, and get files only through a copy you start. Every cell says which backend runs it and what it does and does not isolate. Adytum is a Rust library and a command, `adytum`.
 
 ## Install
 
-You need Rust, and [Lima](https://lima-vm.io) 2.1.2 for VM cells. bubblewrap cells need [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or later on Linux, or a Lima cell made with `--bubblewrap`; microsandbox cells need [microsandbox](https://github.com/superradcompany/microsandbox) 0.8.4's `msb` on PATH (and KVM on Linux), or a Lima cell made with `--microsandbox --nested-virtualization`.
+You need Rust, and [Lima](https://lima-vm.io) 2.1.2 for VM cells. bubblewrap cells need [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or later on Linux, or a Lima cell made with `--bubblewrap`; microsandbox cells need [microsandbox](https://github.com/superradcompany/microsandbox) 0.8.4's `msb` on PATH (and KVM on Linux), or a Lima cell made with `--microsandbox --nested-virtualization`; Firecracker cells need a Lima cell made with `--firecracker --nested-virtualization`, which installs Firecracker itself.
 
 ```text
 cargo install --path crates/adytum-cli
@@ -51,6 +51,14 @@ adytum create adytum-vm --kind microsandbox \
 adytum start adytum-vm && adytum exec adytum-vm -- id -u      # 1000
 ```
 
+A Firecracker cell is a microVM in a Lima cell made with `--firecracker --nested-virtualization`, from a kernel and root file system pinned by sha256, started by Firecracker's jailer as an unprivileged user in a chroot of its own. Commands run as `cell` (uid 1000), with no sudo and root's password locked, through an agent in the guest over vsock. An open one reaches the internet, and nothing on this machine, its LAN or the Lima cell, closed by nftables in a network namespace of its own outside the guest; a sealed one has no network card:
+
+```text
+adytum create adytum-fc --nested-virtualization --firecracker --cpus 4 --memory 4096 --disk 20
+adytum create adytum-micro --kind firecracker --parent adytum-fc --cpus 1 --memory 512 --disk 4
+adytum start adytum-micro && adytum exec adytum-micro -- id -un    # cell
+```
+
 A process cell is a folder and a sandbox around each command, with no network at all, so it is always sealed and starts at once:
 
 ```text
@@ -64,7 +72,7 @@ A bubblewrap cell runs as uid 1000 in namespaces of its own, sees `/usr` and `/e
 
 `adytum ls --json` says for every cell what isolates it: its backend, its boundary (`hypervisor`, `user_space_kernel` or `shared_kernel`), its user, its network, how its host's loopback and LAN are closed, what files it can touch, and its gaps. [Backends](docs/backends.md) ranks the open-source isolation tools on macOS and Linux and says why these.
 
-`--cpus`, `--memory` (MiB) and `--disk` (GiB) size a Lima cell; a container cell takes no `--disk`, since it writes to its parent's. A cell is 2 CPUs, 2048 MiB and 10 GiB unless told otherwise.
+`--cpus`, `--memory` (MiB) and `--disk` (GiB) size a Lima or Firecracker cell; a container or microsandbox cell takes no `--disk`, since it writes to its parent's. A Firecracker cell's disk is a file in its parent, so it fits in the parent's. A cell is 2 CPUs, 2048 MiB and 10 GiB unless told otherwise, and a cell in a cell is its parent's size.
 
 `--nested-virtualization` on a Lima cell lets programs in it run VMs of their own, on a Mac with an M3 or later chip and macOS 15 or later.
 
@@ -78,7 +86,7 @@ Cell names are `adytum-` and lowercase letters, digits and dashes. Every command
 
 ## The library
 
-`Cells` is the one way to change a cell's life, so the ledger always knows what exists. It gets each cell's driver from `Drivers`: `SystemDrivers` runs Lima on this machine, containers in Lima cells, microsandbox cells here and in Lima cells, and bubblewrap cells on Linux and in Lima cells. The features are `lima`, `container`, `microsandbox` and `bubblewrap` (all on by default), `openshell` for a driver for OpenShell sandboxes, `doctor` for the setup checks, and `testing` for a fake driver and a fake runner.
+`Cells` is the one way to change a cell's life, so the ledger always knows what exists. It gets each cell's driver from `Drivers`: `SystemDrivers` runs Lima on this machine, containers in Lima cells, microsandbox cells here and in Lima cells, Firecracker cells in Lima cells, and bubblewrap cells on Linux and in Lima cells. The features are `lima`, `container`, `microsandbox`, `firecracker` and `bubblewrap` (all on by default), `openshell` for a driver for OpenShell sandboxes, `doctor` for the setup checks, and `testing` for a fake driver and a fake runner.
 
 ```rust,no_run
 use std::sync::Arc;
@@ -122,7 +130,7 @@ async fn main() -> adytum::Result<()> {
 - A VM is a strong wall, not a perfect one: a flaw in the hypervisor reaches the host. A container is a weaker wall than a VM: a flaw in gVisor, or in the parent's kernel for a container under runc, gives root in the parent VM, and root there can lift the parent's firewall and reach the host's loopback.
 - A wall is a label. Adytum keeps walls apart and never learns what one means, so who may use a wall is decided by whatever drives Adytum.
 - Adytum acts for the person who runs it. Anyone who can run commands as you can run `adytum` as you.
-- A cell has no IPv6 and reaches the internet, unless it is a sealed container, which has no network. The firewall closes the host and private networks, not the internet.
+- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox or Firecracker cell, which has no network. The firewall closes the host and private networks, not the internet.
 - A VM needs about 20 GiB free where `ADYTUM_HOME` lives.
 
 [The design](docs/design.md) says what Adytum promises and why. To work on Adytum, see [CONTRIBUTING.md](CONTRIBUTING.md).

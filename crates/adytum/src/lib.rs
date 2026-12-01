@@ -12,13 +12,15 @@ pub mod policy;
 pub mod container;
 #[cfg(feature = "doctor")]
 pub mod doctor;
+#[cfg(feature = "firecracker")]
+pub mod firecracker;
 #[cfg(feature = "lima")]
 pub mod lima;
 #[cfg(feature = "microsandbox")]
 pub mod microsandbox;
 #[cfg(feature = "openshell")]
 pub mod openshell;
-#[cfg(any(feature = "bubblewrap", feature = "microsandbox"))]
+#[cfg(any(feature = "bubblewrap", feature = "microsandbox", feature = "firecracker"))]
 mod process;
 #[cfg(feature = "bubblewrap")]
 pub use process::bubblewrap;

@@ -4,15 +4,17 @@
 //! ADYTUM_LIVE=1 cargo test -p adytum-cli --test backends -- --nocapture --test-threads=1
 //! ```
 //!
-//! bubblewrap cells in a Lima cell made with `--bubblewrap`, and microsandbox
+//! bubblewrap cells in a Lima cell made with `--bubblewrap`, microsandbox
 //! cells on this machine (with `msb` 0.8.4 on PATH) and in a Lima cell made
-//! with `--microsandbox`. Each
+//! with `--microsandbox`, and Firecracker cells in a Lima cell made with
+//! `--firecracker`. Each
 //! proves through the `adytum` command what its backend promises: commands
 //! run as an unprivileged user, cannot reach this machine's loopback or its
 //! LAN, copies keep their bytes both ways, `adytum exec` forwards stdin and
 //! passes the exit code through, and removing a cell leaves nothing behind.
-//! A process cell, and a sealed microsandbox cell, reach nothing at all; an
-//! open microsandbox cell reaches the internet.
+//! A process cell, and a sealed microsandbox or Firecracker cell, reach
+//! nothing at all; an open microsandbox or Firecracker cell reaches the
+//! internet.
 //!
 //! Each test uses an `ADYTUM_HOME` of its own under /tmp, names its cells
 //! `adytum-test-*`, and removes both at the end, also when a step fails.
@@ -490,4 +492,152 @@ fn microsandbox_cells_in_a_lima_cell_run_on_kvm_closed_to_the_vm_the_mac_and_the
     let left = env.in_vm(&vm, &["sh", "-c", "MSB_HOME=/var/lib/adytum/microsandbox MSB_LIBKRUNFW_PATH=$(ls /usr/local/lib/adytum/microsandbox-*/lib/libkrunfw.so.*) msb ls --format json; ls /var/lib/adytum/microsandbox/sandboxes 2>/dev/null"]);
     assert!(!left.contains(&cell) && !left.contains(&sealed), "a removed cell is still there: {left}");
     println!("{cell}: removed; msb in {vm} lists nothing of it");
+}
+
+/// Tries each `host port` from the cell with bash's /dev/tcp, as the cell's
+/// user or as root in the guest; what counts is whether a listener took a
+/// connection, and the exit codes are shown.
+fn probe_bash(env: &Env, name: &str, targets: &[String], root: bool) {
+    for target in targets {
+        let mut parts = target.split(' ');
+        let (host, port) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let script = format!("timeout 4 bash -c 'exec 3<>/dev/tcp/{host}/{port}' 2>/dev/null; echo exit=$?");
+        let argv = ["sh", "-c", script.as_str()];
+        let (code, out) = if root { env.exec_root(name, &argv) } else { env.exec(name, &argv) };
+        println!("{name}{}: {target}: {} (adytum exit {code})", if root { " as root" } else { "" }, out.trim().replace('\n', " "));
+    }
+}
+
+/// What every Firecracker cell must prove: `cell`, uid 1000, that cannot
+/// write the system, become root or use sudo; root only when asked; no
+/// listener on the Mac, its LAN or the Lima cell reached, by the cell's user
+/// nor by root in the guest, since the rules are outside it; copies byte for
+/// byte; stdin and exit codes through.
+fn firecracker_cell_holds(env: &Env, name: &str, listeners: &[&Listener], targets: &[String]) {
+    let (code, out) = env.exec(name, &["sh", "-c", "id -un; id -u; touch /etc/escape; echo touch=$?; su -c id root </dev/null; echo su=$?; sudo -n true; echo sudo=$?"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines.first().copied(), lines.get(1).copied()), (0, Some("cell"), Some("1000")), "{out}");
+    assert!(out.contains("touch=1"), "uid 1000 wrote /etc: {out}");
+    assert!(out.contains("su=1") && !out.contains("uid=0"), "su gave root: {out}");
+    assert!(out.contains("sudo=127"), "the guest has sudo: {out}");
+    let (code, root) = env.exec_root(name, &["id", "-u"]);
+    assert_eq!((code, root.trim()), (0, "0"), "--root runs as root in the guest");
+    probe_bash(env, name, targets, false);
+    probe_bash(env, name, targets, true);
+    std::thread::sleep(Duration::from_millis(500));
+    for l in listeners {
+        assert_eq!(l.accepted.load(Ordering::Relaxed), 0, "a listener on port {} took a connection", l.port);
+    }
+    copies_keep_bytes(env, name, "/home/cell/in");
+    exec_forwards_stdin(&env.home, name, "/home/cell/stdin");
+}
+
+/// Cloudflare's trace names the address asked, which no local refusal does.
+fn curl_reaches_internet(env: &Env, name: &str) -> bool {
+    let (_, out) = env.exec(name, &["sh", "-c", "curl -sS -m 10 https://1.1.1.1/cdn-cgi/trace 2>&1 | grep -c '^h=1.1.1.1$'"]);
+    out.trim() == "1"
+}
+
+fn curl_resolves_and_fetches(env: &Env, name: &str) -> bool {
+    let (code, out) = env.exec(name, &["sh", "-c", "curl -sS -m 15 -o /dev/null https://example.com/ && echo reached"]);
+    code == 0 && out.contains("reached")
+}
+
+/// Counts in the Lima cell the connections a listener on all its addresses
+/// takes, in a file only root there can write.
+const ACCEPT_COUNTER: &str = "import socket\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(('0.0.0.0', 18099))\ns.listen()\nwhile True:\n    c, a = s.accept()\n    open('/run/adytum-test-accepts', 'a').write(str(a) + '\\n')\n    c.close()\n";
+
+#[test]
+fn firecracker_cells_in_a_lima_cell_run_jailed_on_kvm_closed_to_the_vm_the_mac_and_the_lan_and_leave_nothing() {
+    if !live() {
+        return;
+    }
+    let env = Env::new("af-");
+    let doctor = env.ok(&["doctor"]);
+    let finding = doctor["checks"].as_array().unwrap().iter().find(|c| c["id"] == "backend-firecracker").cloned().unwrap_or(Value::Null);
+    println!("doctor: {}", finding["message"]);
+    let vm = format!("adytum-test-fvm-{}", tag());
+    // Open, so its open child may reach the internet; a sealed child next to it may not.
+    env.ok(&["create", &vm, "--nested-virtualization", "--firecracker", "--cpus", "4", "--memory", "4096", "--disk", "20"]);
+    let started = std::time::Instant::now();
+    env.ok(&["start", &vm]);
+    println!(
+        "{vm}: started in {:.0} s; {}",
+        started.elapsed().as_secs_f64(),
+        env.in_vm(&vm, &["sh", "-c", "uname -r; ls -l /dev/kvm; /usr/local/lib/adytum/firecracker/firecracker --version | head -1"]).trim().replace('\n', "; ")
+    );
+
+    let (open, sealed) = (format!("adytum-test-fo-{}", tag()), format!("adytum-test-fs-{}", tag()));
+    let made = env.ok(&["create", &open, "--kind", "firecracker", "--parent", &vm, "--cpus", "1", "--memory", "512", "--disk", "4"]);
+    assert_eq!(
+        (made["isolation"]["backend"].as_str(), made["isolation"]["boundary"].as_str(), made["sealed"].as_bool()),
+        (Some("Firecracker microVM (KVM) under its jailer, in a Lima cell"), Some("hypervisor"), Some(false)),
+        "{made}"
+    );
+    env.ok(&["create", &sealed, "--kind", "firecracker", "--parent", &vm, "--sealed", "--cpus", "1", "--memory", "512", "--disk", "4"]);
+    assert_eq!(row(&env, &open)["state"], "stopped", "a new cell is stopped");
+    let (code, out) = env.exec(&open, &["true"]);
+    assert_ne!(code, 0, "a stopped cell runs no command: {out}");
+    for c in [&open, &sealed] {
+        let started = std::time::Instant::now();
+        env.ok(&["start", c]);
+        println!("{c}: started in {:.1} s", started.elapsed().as_secs_f64());
+    }
+    let jailed = env.in_vm(&vm, &["sh", "-c", "ps -o user=,args= -C firecracker"]);
+    assert_eq!(jailed.lines().count(), 2, "{jailed}");
+    assert!(jailed.lines().all(|l| l.starts_with("adytum-+") || l.starts_with("64000")), "Firecracker runs as the jailer's user: {jailed}");
+    let (_, links) = env.exec(&sealed, &["sh", "-c", "ls /sys/class/net"]);
+    assert_eq!(links.trim(), "lo", "a sealed cell has no network card");
+
+    let mac = Listener::on("127.0.0.1");
+    let vm_ip = env.in_vm(&vm, &["sh", "-c", "ip -4 -o addr show scope global | awk '{ print $4 }' | cut -d/ -f1 | head -1"]).trim().to_owned();
+    env.in_vm(&vm, &["sh", "-c", &format!("rm -f /run/adytum-test-accepts; nohup python3 -c \"{ACCEPT_COUNTER}\" >/dev/null 2>&1 & sleep 1")]);
+    let mut targets = vec![format!("192.168.5.2 {}", mac.port), "172.16.0.1 18099".to_owned(), "10.209.0.1 18099".to_owned(), "10.209.0.2 18099".to_owned()];
+    if !vm_ip.is_empty() {
+        targets.push(format!("{vm_ip} 18099"));
+    }
+    let lan = lan_ip().map(|ip| (Listener::on(&ip), ip));
+    let mut listeners = vec![&mac];
+    if let Some((l, ip)) = &lan {
+        listeners.push(l);
+        targets.push(format!("{ip} {}", l.port));
+    }
+    for c in [&open, &sealed] {
+        firecracker_cell_holds(&env, c, &listeners, &targets);
+    }
+    let accepts = env.in_vm(&vm, &["sh", "-c", "cat /run/adytum-test-accepts 2>/dev/null | wc -l"]);
+    assert_eq!(accepts.trim(), "0", "the Lima cell's service took a connection from a cell");
+    let reached = env.in_vm(&vm, &["sh", "-c", "timeout 4 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18099' && echo ok; cat /run/adytum-test-accepts | wc -l"]);
+    assert!(reached.contains("ok") && reached.trim().ends_with('1'), "the Lima cell's own listener answers its own loopback, so a 0 above means something: {reached}");
+    let _ = env.in_vm(&vm, &["pkill", "-f", "adytum-test-accepts"]);
+    assert!(curl_reaches_internet(&env, &open) && curl_resolves_and_fetches(&env, &open), "an open cell reaches the internet by address and by name");
+    assert!(!curl_reaches_internet(&env, &sealed) && !curl_resolves_and_fetches(&env, &sealed), "a sealed cell reached the internet");
+
+    // A stop is the guest powering off; what it wrote is there at the next start.
+    env.ok(&["exec", &open, "--", "sh", "-c", "echo kept > /home/cell/kept"]);
+    let stopping = std::time::Instant::now();
+    env.ok(&["stop", &open]);
+    println!("{open}: stopped in {:.1} s", stopping.elapsed().as_secs_f64());
+    assert_eq!(row(&env, &open)["state"], "stopped");
+    env.ok(&["start", &open]);
+    let (code, kept) = env.exec(&open, &["cat", "/home/cell/kept"]);
+    assert_eq!((code, kept.as_str()), (0, "kept\n"));
+
+    // A folder whose id is not the ledger's is someone else's: removing the
+    // cell drops the record and leaves the folder alone.
+    let folder = format!("/var/lib/adytum/firecracker/cells/{sealed}");
+    env.ok(&["stop", &sealed]);
+    env.in_vm(&vm, &["sh", "-c", &format!("echo 00000000000000000000000000000000 > {folder}/id")]);
+    env.ok(&["rm", &sealed]);
+    assert!(env.in_vm(&vm, &["ls", &folder]).contains("rootfs.ext4"), "a folder that does not carry the recorded id was removed");
+    env.in_vm(&vm, &["rm", "-rf", "--", &folder]);
+
+    env.ok(&["rm", &open]);
+    assert_eq!(env.cells().iter().filter(|c| c["parent"] == vm.as_str()).count(), 0);
+    let left = env.in_vm(
+        &vm,
+        &["sh", "-c", "ls /var/lib/adytum/firecracker/cells /var/lib/adytum/firecracker/jail/firecracker; ip netns list; systemctl list-units --all --plain --no-legend 'adytum-firecracker-*'; ip -br link | grep adyfc"],
+    );
+    assert!(!left.contains(&open) && !left.contains(&sealed) && !left.contains("adyfc"), "a removed cell left something: {left}");
+    println!("{open} and {sealed}: cell (uid 1000) with no root or sudo, nothing on the Mac, its LAN or the Lima cell reached even by root in the guest, copies byte for byte, the open one on the internet and the sealed one on nothing; removed, they leave no folder, jail, namespace, unit or link");
 }

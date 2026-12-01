@@ -199,6 +199,7 @@ pub fn checks(machine: &Machine) -> Vec<Finding> {
     out.push(nested_virtualization(machine.chip.as_deref(), machine.macos.as_deref()));
     out.push(bubblewrap(machine));
     out.push(microsandbox(machine));
+    out.push(firecracker(machine));
     out.push(backends(machine));
     out.push(disk(machine.free_bytes));
     out.extend(ledger(&machine.ledger));
@@ -258,12 +259,16 @@ fn socket_path(lima: &Path) -> Finding {
 /// Lima runs a VM inside a cell with vz on an Apple M3 or later chip and
 /// macOS 15 or later. Only cells that ask for it need it, so either answer
 /// is information, not a problem.
-fn nested_virtualization(chip: Option<&str>, macos: Option<&str>) -> Finding {
+fn nests(chip: Option<&str>, macos: Option<&str>) -> bool {
     let generation = chip.and_then(|c| c.strip_prefix("Apple M")).and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
     let major = macos.and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+    generation.is_some_and(|g| g >= 3) && major.is_some_and(|m| m >= 15)
+}
+
+fn nested_virtualization(chip: Option<&str>, macos: Option<&str>) -> Finding {
     let id = "nested-virtualization";
     match (chip, macos) {
-        (Some(chip), Some(macos)) if generation.is_some_and(|g| g >= 3) && major.is_some_and(|m| m >= 15) => {
+        (Some(chip), Some(macos)) if nests(Some(chip), Some(macos)) => {
             Finding::ok(id, format!("This Mac ({chip}, macOS {macos}) can run VMs inside Lima cells made with nested virtualization on."))
         }
         (Some(chip), Some(macos)) => Finding::ok(
@@ -330,6 +335,27 @@ fn microsandbox(machine: &Machine) -> Finding {
     Finding::ok(id, format!("microsandbox cells can run here with msb {version}: a microVM each, with the public internet only, or no network when sealed."))
 }
 
+/// Firecracker runs only inside a Lima cell, which gives it KVM and the root
+/// its jailer, TAP devices and firewall need, so what counts here is whether
+/// this machine can make such a cell. Either answer is information.
+fn firecracker(machine: &Machine) -> Finding {
+    let id = "backend-firecracker";
+    let version = crate::firecracker::VERSION;
+    if machine.os == "linux" {
+        return Finding::ok(
+            id,
+            "Firecracker cells run only in a Lima cell made with --firecracker; Adytum does not run Firecracker on Linux itself, since its jailer, TAP devices and firewall need root.",
+        );
+    }
+    if machine.limactl.is_some() && nests(machine.chip.as_deref(), machine.macos.as_deref()) {
+        return Finding::ok(
+            id,
+            format!("Firecracker cells can run here, in a Lima cell made with --firecracker --nested-virtualization, which installs Firecracker {version}, its jailer, and a pinned guest kernel and root file system: a microVM each, as an unprivileged user, with the internet only, or no network when sealed."),
+        );
+    }
+    Finding::ok(id, "Firecracker cells need a Lima cell with nested virtualization, which this machine cannot make, so they cannot run here.")
+}
+
 /// Which kinds of cell this machine can make, from the findings above, in
 /// one line a person can read.
 fn backends(machine: &Machine) -> Finding {
@@ -338,6 +364,9 @@ fn backends(machine: &Machine) -> Finding {
         kinds.push("Lima VMs (hypervisor)");
         kinds.push("containers in Lima cells (gVisor, or runc)");
         kinds.push("bubblewrap cells in Lima cells (namespaces, the VM's kernel)");
+    }
+    if machine.limactl.is_some() && machine.os != "linux" && nests(machine.chip.as_deref(), machine.macos.as_deref()) {
+        kinds.push("Firecracker cells in Lima cells (microVMs, KVM)");
     }
     if machine.msb.as_deref() == Some(crate::microsandbox::VERSION) && (machine.os != "linux" || machine.kvm) {
         kinds.push("microsandbox cells (microVMs)");

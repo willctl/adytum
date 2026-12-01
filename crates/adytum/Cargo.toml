@@ -10,13 +10,14 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["lima", "container", "bubblewrap", "microsandbox"]
+default = ["lima", "container", "bubblewrap", "microsandbox", "firecracker"]
 lima = []
 container = []
 bubblewrap = []
 microsandbox = []
+firecracker = []
 openshell = []
-doctor = ["lima", "microsandbox"]
+doctor = ["lima", "microsandbox", "firecracker"]
 testing = []
 
 [dependencies]

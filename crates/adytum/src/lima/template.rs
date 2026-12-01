@@ -185,7 +185,18 @@ fn script(options: &LimaOptions) -> Result<String, Error> {
     } else {
         None
     };
-    Ok(boot_script(pin.as_ref(), options.desktop, options.bubblewrap, microsandbox.as_ref()))
+    let firecracker = if options.firecracker {
+        if !options.nested_virtualization {
+            return Err(unsupported("Firecracker in a Lima cell without nested virtualization (its microVMs need KVM)"));
+        }
+        if !cfg!(feature = "firecracker") {
+            return Err(unsupported("Firecracker in a build without the firecracker feature"));
+        }
+        Some(crate::lima::firecracker(options.image.arch).ok_or_else(|| unsupported("Firecracker on this architecture: no release is pinned for it"))?)
+    } else {
+        None
+    };
+    Ok(boot_script(pin.as_ref(), options.desktop, options.bubblewrap, microsandbox.as_ref(), firecracker.as_ref()))
 }
 
 /// Made from the cell's own wall, so a cell only ever joins its wall's network.
@@ -363,6 +374,27 @@ mod tests {
         let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle:?} is missing:\n{text}"));
         assert!(at("table inet adytum") < at("microsandbox-linux-aarch64.tar.gz") && at("sha256sum -c") < at("tar -x -z"), "{text}");
         assert!(text.contains("[ -e /dev/kvm ]"));
+    }
+
+    #[cfg(feature = "firecracker")]
+    #[test]
+    fn a_cell_that_holds_firecracker_cells_needs_nested_virtualization_and_checks_every_download() {
+        let mut s = with(false, false);
+        if let Kind::Lima(options) = &mut s.kind {
+            options.firecracker = true;
+        }
+        assert!(matches!(render(&s), Err(Error::Unsupported { .. })), "microVMs need KVM");
+        if let Kind::Lima(options) = &mut s.kind {
+            options.nested_virtualization = true;
+        }
+        let text = render(&s).unwrap();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle:?} is missing:\n{text}"));
+        assert!(at("table inet adytum") < at("firecracker-v1.18.0-aarch64.tgz"), "the firewall comes first");
+        assert!(at("firecracker.tgz\" | sha256sum -c") < at("tar -x -z"), "the release is checked before it is unpacked");
+        assert!(at("vmlinux\" | sha256sum -c") < at("install -m 0644 \"$dir/vmlinux\""), "the kernel is checked before it is installed");
+        assert!(at("rootfs.squashfs\" | sha256sum -c") < at("unsquashfs"), "the root file system is checked before it is unpacked");
+        assert!(at("usermod --prefix \"$r\" -L root") < at("mkfs.ext4"), "root's password is locked in the image");
+        assert!(text.contains("PORT = 52"), "the agent is written into the image");
     }
 
     #[test]

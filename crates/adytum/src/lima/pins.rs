@@ -42,6 +42,21 @@ pub fn microsandbox(arch: Arch) -> Option<ReleasePin> {
     release("microsandbox", arch)
 }
 
+/// What a Lima cell that holds Firecracker cells installs: the release with
+/// `firecracker` and `jailer`, at the version [`crate::firecracker::VERSION`]
+/// the driver speaks, and the guest kernel and root file system from
+/// Firecracker's own CI artifacts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirecrackerPins {
+    pub release: ReleasePin,
+    pub kernel: ReleasePin,
+    pub rootfs: ReleasePin,
+}
+
+pub fn firecracker(arch: Arch) -> Option<FirecrackerPins> {
+    Some(FirecrackerPins { release: release("firecracker", arch)?, kernel: release("firecracker-kernel", arch)?, rootfs: release("firecracker-rootfs", arch)? })
+}
+
 fn release(tool: &str, arch: Arch) -> Option<ReleasePin> {
     let value = serde_json::from_str::<serde_json::Value>(PINS).ok()?;
     let gvisor = value.get(tool)?;
@@ -83,6 +98,23 @@ mod tests {
             let pin = microsandbox(arch).unwrap();
             assert_eq!(pin.version, crate::microsandbox::VERSION);
             assert!(pin.location.starts_with(&format!("https://github.com/superradcompany/microsandbox/releases/download/v{}/microsandbox-linux-", pin.version)), "{pin:?}");
+        }
+    }
+
+    #[cfg(feature = "firecracker")]
+    #[test]
+    fn firecracker_its_kernel_and_its_root_file_system_are_pinned_for_both_arches() {
+        for (arch, word) in [(Arch::Aarch64, "aarch64"), (Arch::X86_64, "x86_64")] {
+            let pins = firecracker(arch).unwrap();
+            assert_eq!(pins.release.version, crate::firecracker::VERSION);
+            assert_eq!(
+                pins.release.location,
+                format!("https://github.com/firecracker-microvm/firecracker/releases/download/v{0}/firecracker-v{0}-{word}.tgz", pins.release.version)
+            );
+            assert_eq!(pins.kernel.version, crate::firecracker::KERNEL);
+            assert!(pins.kernel.location.ends_with(&format!("/{word}/vmlinux-{}", pins.kernel.version)), "{pins:?}");
+            assert!(pins.rootfs.location.ends_with(&format!("/{word}/ubuntu-{}.squashfs", pins.rootfs.version)), "{pins:?}");
+            assert!(pins.kernel.location.starts_with("https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/"), "{pins:?}");
         }
     }
 
