@@ -5,6 +5,7 @@
 - Process cells: `Kind::Seatbelt` (feature `seatbelt`) on a Mac and `Kind::Bubblewrap` (feature `bubblewrap`) on Linux or in a Lima cell made with `bubblewrap` on (`LimaOptions::bubblewrap`, `adytum create --bubblewrap`). Each is a folder and a sandbox around every command, with no network; `adytum create --kind seatbelt|bubblewrap`. New refusal: `process_cell_open`.
 - `CellSpec::isolation` says what a cell keeps out; `adytum ls --json` and `adytum create --json` carry it as `isolation`, and `adytum ls` shows the boundary. `adytum doctor` has the findings `backends`, `backend-seatbelt` and `backend-bubblewrap`, and `doctor::Machine` has `os`, `sandbox_exec`, `bwrap` and `userns_restricted`.
 - `SystemDrivers::process_root` says where process cells live: a folder beside the Lima folder.
+- microsandbox cells: `Kind::Microsandbox(MicrosandboxOptions)` (feature `microsandbox`), a libkrun microVM through `msb` 0.8.4 with a home of Adytum's, on a Mac or Linux, or in a Lima cell made with `microsandbox` and `nested_virtualization` on (`adytum create --kind microsandbox`, `--microsandbox`). An open one reaches the public internet only; a sealed one has no network. `adytum doctor` has `backend-microsandbox`, and `doctor::Machine` has `msb` and `kvm`. `lima::ReleasePin` names a pinned release; `GvisorPin` is its alias.
 - A copy out whose host side fails, such as a missing folder, says so instead of reporting the cell's side as stopped.
 
 ## 0.2.0 (rewrite)

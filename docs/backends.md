@@ -23,12 +23,13 @@ Signal, in order of weight:
 | OCI containers under gVisor, through nerdctl | `container` | in a Lima cell | gVisor in a VM | none, or the parent's network behind its guard | uid 1000, no capabilities |
 | Seatbelt (`sandbox-exec`) | `seatbelt` | macOS | shared kernel | none | you |
 | bubblewrap | `bubblewrap` | Linux, or in a Lima cell | shared kernel | none | uid 1000 in its own user namespace |
+| microsandbox 0.8.4 | `microsandbox` | macOS, Linux, or in a Lima cell with nested virtualization | hypervisor (libkrun) | the public internet only, through microsandbox's stack outside the guest; none when sealed | uid 1000 |
 
-Seatbelt and bubblewrap are the process tier: a cell is a folder, and every command runs in a sandbox of its own around it. They start in milliseconds and need no image, but share the host's kernel, so they hold work that needs no network, such as running a build or a tool on files copied in. A Lima cell is the VM tier, for anything that needs a network or a stronger wall. bubblewrap runs on Linux, and on a Mac inside a Lima cell made with `--bubblewrap`, so a Mac gets the Linux process tier behind a VM as well.
+Lima and microsandbox are the VM tier; Seatbelt and bubblewrap are the process tier: a cell is a folder, and every command runs in a sandbox of its own around it. They start in milliseconds and need no image, but share the host's kernel, so they hold work that needs no network, such as running a build or a tool on files copied in. A VM cell is for anything that needs a network or a stronger wall. A microsandbox cell is a microVM from a pinned OCI image, and its network is closed to the host and the LAN outside the guest, where root in the cell cannot reach the rules. bubblewrap runs on Linux, and on a Mac inside a Lima cell made with `--bubblewrap`, so a Mac gets the Linux process tier behind a VM as well.
 
 ## Next
 
-- **microsandbox** for a VM tier with no daemon on both systems. Its default network is the public internet only, with the host, loopback and private ranges denied by a user-space network stack on the host, which is the promise Adytum makes, kept outside the guest where root in the cell cannot lift it. It is pre-1.0 and moves fast, so a driver pins one version. Not built: its release binary is signed ad hoc, and running it here waits on a decision. The section below says what a driver needs.
+- **microsandbox live tests.** The driver is built and its fake-runner tests pass; the live tests in `crates/adytum-cli/tests/backends.rs` are written and have not run here yet, so treat it as unproven until they pass.
 - **Apple `container`** for a VM per container on macOS 26. Strong and well kept, but its only way to close the LAN is `--network none`, and it installs from a signed package that needs an administrator.
 - **Lima 2.3**, whose `networkOpts.hostLoopback: false` closes the host's loopback outside the guest on `vz`. The LAN still needs the guest's guard.
 
@@ -90,15 +91,16 @@ Ubuntu 23.10 and later let a program make a user namespace only where AppArmor a
 
 ## Why these
 
-Each OS gets a VM tier and a process tier, because they answer different needs: a VM cell can have a network and keeps a flaw in the guest's kernel away from the host, and a process cell costs nothing to make and suits work with no network. Lima stays the VM tier until a second one is proven here; microsandbox is the one to add, since it alone closes the host and the LAN by default without a daemon, root or a guard in the guest, and does it the same way on both systems. Seatbelt is the only process sandbox on a Mac. bubblewrap is the best kept and most used on Linux, needs no daemon or root, and is what the two biggest coding tools already trust.
+Each OS gets a VM tier and a process tier, because they answer different needs: a VM cell can have a network and keeps a flaw in the guest's kernel away from the host, and a process cell costs nothing to make and suits work with no network. microsandbox is the second VM backend because it alone closes the host and the LAN by default without a daemon, root or a guard in the guest, and does it the same way on both systems; Lima stays for full VMs, desktops and containers. Seatbelt is the only process sandbox on a Mac. bubblewrap is the best kept and most used on Linux, needs no daemon or root, and is what the two biggest coding tools already trust.
 
-## A microsandbox driver
+## The microsandbox driver
 
-What it needs, from the 0.8.4 reference ([commands](https://github.com/superradcompany/microsandbox/blob/v0.8.4/docs/cli/sandbox-commands.mdx), [list source](https://github.com/superradcompany/microsandbox/blob/v0.8.4/crates/cli/lib/commands/list.rs)):
+How it works, from the 0.8.4 reference ([commands](https://github.com/superradcompany/microsandbox/blob/v0.8.4/docs/cli/sandbox-commands.mdx), [list source](https://github.com/superradcompany/microsandbox/blob/v0.8.4/crates/cli/lib/commands/list.rs)):
 
-- A home of Adytum's: `MSB_HOME=<ADYTUM_HOME>/microsandbox`, so its listing never shows another tool's sandboxes, as `LIMA_HOME` does for Lima.
-- Create: `msb create --name <cell> --label adytum.cell=<id> --no-tty <image@digest>` boots the sandbox, so the driver stops it after. A sealed cell adds `--no-net`; an open one keeps the default policy.
-- Exec: `msb exec --no-tty -u 1000:1000 <cell> -- <argv>`, `--stream` for a stream. Exec on a stopped sandbox starts it for the command, which the driver refuses rather than allows.
-- List: `msb ls --format json` gives name, status, image and creation time, with no labels, so the driver lists by `--label adytum.cell` and proves one cell's id with `msb ls --label adytum.cell=<id>` before `msb rm --force`.
-- Clone: `msb fork` needs a running source; a stopped copy needs a snapshot (`msb snap`), which the driver would refuse until it is tested.
-- Live tests: commands as uid 1000 with no sudo, the host's loopback, LAN address and `host.microsandbox.internal` closed, the internet open unless sealed, copies byte for byte, and nothing left in `MSB_HOME` after remove; on Linux, inside a Lima cell made with `--nested-virtualization`.
+- A home of Adytum's: `MSB_HOME=<ADYTUM_HOME>/microsandbox`, so its listing never shows another tool's sandboxes, as `LIMA_HOME` does for Lima. `MSB_LIBKRUNFW_PATH` names the libkrunfw found beside `msb` or in the `lib` folder above it.
+- Create: `msb create --name <cell> --label adytum=1 --label adytum.wall=<wall> --label adytum.cell=<id> --user 1000:1000 --cpus N --memory <MiB>M <image@digest>` boots the sandbox, so the driver stops it after. A sealed cell adds `--no-net`; an open one keeps the default policy. Ports, mounts, named networks and clones are refused.
+- Exec: `msb exec --no-tty --user 1000:1000 <cell> -- <argv>` (`0:0` for root), `--no-stdin` without input, `--stream` for a stream and for copies. `msb exec` would start a stopped sandbox for the command, so the driver refuses a command in a cell that is not running.
+- List: `msb ls --format json --label adytum=1` gives name and status, with no labels, so the driver proves one cell's id with `msb ls --label adytum.cell=<id>` before `msb rm --force`.
+- Clone: refused. `msb fork` needs a running source, and a stopped copy needs a snapshot (`msb snap`).
+- In a Lima cell made with `--microsandbox` and `--nested-virtualization`, the boot script installs the pinned Linux release (`microsandbox-linux-<arch>.tar.gz`, checked by sha256 before it is unpacked) and the driver runs `msb` there as root, with its home in `/var/lib/adytum/microsandbox`.
+- Live tests (`backends.rs`): commands as uid 1000 that cannot write `/etc`, root only with `--root`, no host listener on the loopback or LAN address reached through `127.0.0.1`, `host.microsandbox.internal` or the gateway, the internet open unless sealed, copies byte for byte, stdin and exit codes through, and nothing left in `MSB_HOME` after remove; on Linux, the same inside a Lima cell, with the VM's own service unreached too.

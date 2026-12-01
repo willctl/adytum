@@ -522,7 +522,10 @@ fn microsandbox_cells_in_a_lima_cell_run_on_kvm_closed_to_the_vm_the_mac_and_the
     env.ok(&["start", &cell]);
 
     let mac = Listener::on("127.0.0.1");
-    let started = env.in_vm(&vm, &["sh", "-c", "nohup python3 -m http.server 18099 --bind 0.0.0.0 >/dev/null 2>&1 & sleep 1; ip -4 -o addr show scope global | awk '{ print $4 }' | cut -d/ -f1 | head -1"]);
+    let started = env.in_vm(
+        &vm,
+        &["sh", "-c", "nohup python3 -m http.server 18099 --bind 0.0.0.0 >/dev/null 2>&1 & sleep 1; ip -4 -o addr show scope global | awk '{ print $4 }' | cut -d/ -f1 | head -1"],
+    );
     let vm_ip = started.trim().to_owned();
     let mut targets = vec!["host.microsandbox.internal 18099".to_owned(), format!("192.168.5.2 {}", mac.port)];
     if !vm_ip.is_empty() {
