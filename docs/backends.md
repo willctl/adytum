@@ -1,6 +1,6 @@
 # Backends
 
-Which open-source isolation tools Adytum can run cells on, on macOS and on Linux, ranked by what they give a cell, and which ones Adytum supports. Versions and states are as of 30 November 2026; each claim links its source. [The design](design.md) says how the supported ones fit and what each promises.
+Which open-source isolation tools Adytum can run cells on, on macOS, Linux and Windows, ranked by what they give a cell, and which ones Adytum supports. Versions and states are as of 30 November 2026; each claim links its source. [The design](design.md) says how the supported ones fit and what each promises.
 
 ## What a backend must give
 
@@ -24,8 +24,9 @@ Signal, in order of weight:
 | bubblewrap | `bubblewrap` | Linux, or in a Lima cell | shared kernel | none | uid 1000 in its own user namespace |
 | microsandbox 0.8.4 | `microsandbox` | macOS, Linux, or in a Lima cell with nested virtualization | hypervisor (libkrun) | the public internet only, through microsandbox's stack outside the guest; none when sealed | uid 1000 |
 | Firecracker 1.18.0, under its jailer | `firecracker` | in a Lima cell with nested virtualization | hypervisor (KVM) | the internet, through a TAP device in a namespace of its own whose nftables rules drop the host, the LAN and the Lima cell outside the guest; no network card when sealed | `cell` (uid 1000), no sudo, root locked |
+| WSL 2, a distro per cell | `wsl` | Windows, x86_64 | hypervisor (one WSL VM shared by every distro) | the internet; the host, the LAN and the WSL VM's own addresses dropped by an nftables guard in the distro that matches the cell's uid, which root in any distro can lift; none when sealed | `cell` (a uid of its own), no sudo, no capabilities |
 
-Lima, microsandbox and Firecracker are the VM tier; bubblewrap is the process tier: a cell is a folder, and every command runs in a sandbox of its own around it. They start in milliseconds and need no image, but share the host's kernel, so they hold work that needs no network, such as running a build or a tool on files copied in. A VM cell is for anything that needs a network or a stronger wall. A microsandbox cell is a microVM from a pinned OCI image, and its network is closed to the host and the LAN outside the guest, where root in the cell cannot reach the rules. A Firecracker cell is a microVM from a pinned kernel and root file system, started by Firecracker's jailer as an unprivileged user in a chroot, and reached through an agent of Adytum's over vsock. bubblewrap runs on Linux, and on a Mac inside a Lima cell made with `--bubblewrap`, which is a Mac's process tier.
+Lima, microsandbox and Firecracker are the VM tier; bubblewrap is the process tier: a cell is a folder, and every command runs in a sandbox of its own around it. They start in milliseconds and need no image, but share the host's kernel, so they hold work that needs no network, such as running a build or a tool on files copied in. A VM cell is for anything that needs a network or a stronger wall. A microsandbox cell is a microVM from a pinned OCI image, and its network is closed to the host and the LAN outside the guest, where root in the cell cannot reach the rules. A Firecracker cell is a microVM from a pinned kernel and root file system, started by Firecracker's jailer as an unprivileged user in a chroot, and reached through an agent of Adytum's over vsock. bubblewrap runs on Linux, and on a Mac inside a Lima cell made with `--bubblewrap`, which is a Mac's process tier. A WSL cell is Windows' VM tier, with a weaker wall than the others: its guard is inside the shared VM, not outside the cell.
 
 ## Next
 
@@ -88,9 +89,25 @@ Adytum has none on macOS itself. A Mac runs process cells in a Lima cell made wi
 
 Ubuntu 23.10 and later let a program make a user namespace only where AppArmor allows it (`kernel.apparmor_restrict_unprivileged_userns`, on by default from 24.04), and bubblewrap fails without one ([the Ubuntu discussion](https://discourse.ubuntu.com/t/understanding-apparmor-user-namespace-restriction/58007)). A Lima cell made with `--bubblewrap` loads a profile that allows it for `/usr/bin/bwrap` alone; on a Linux machine, `adytum doctor` says when the restriction is on and what to do.
 
+## Windows
+
+### VM tier
+
+| Rank | Tool | Licence | Why |
+|---|---|---|---|
+| 1 | WSL 2 | MIT | On every Windows 10 and 11 machine. Every distro runs in one Hyper-V VM on one kernel and one network namespace, and by default reaches the host's drives, programs, loopback and LAN, so the wall is a guard and a sandbox Adytum puts inside the distro. `wsl --import` and `--unregister` make and remove a distro without an administrator. |
+| 2 | Hyper-V | closed | A VM of its own per cell, but managing VMs needs the Hyper-V Administrators group, and commands reach a guest through PowerShell Direct with a guest credential. |
+| 3 | Windows Sandbox | closed | One sandbox at a time, files only through shared folders. |
+
+- WSL: [repository](https://github.com/microsoft/WSL), [`wsl.conf`](https://learn.microsoft.com/windows/wsl/wsl-config), [basic commands](https://learn.microsoft.com/windows/wsl/basic-commands), [networking](https://learn.microsoft.com/windows/wsl/networking), [the Ubuntu 24.04 WSL image](https://releases.ubuntu.com/noble/).
+
+### Process tier
+
+Adytum has none on Windows.
+
 ## Why these
 
-Each OS gets a VM tier and a process tier (on a Mac, inside a Lima cell), because they answer different needs: a VM cell can have a network and keeps a flaw in the guest's kernel away from the host, and a process cell costs nothing to make and suits work with no network. microsandbox is the second VM backend because it alone closes the host and the LAN by default without a daemon, root or a guard in the guest, and does it the same way on both systems; Lima stays for full VMs, desktops and containers. Firecracker is the third because it is the smallest and most used microVM monitor, with a jailer meant for running untrusted guests; it needs root, KVM and an exec path of Adytum's, so it runs in a Lima cell. bubblewrap is the best kept and most used on Linux, needs no daemon or root, and is what the two biggest coding tools already trust.
+Each OS gets a VM tier and a process tier (on a Mac, inside a Lima cell), because they answer different needs: a VM cell can have a network and keeps a flaw in the guest's kernel away from the host, and a process cell costs nothing to make and suits work with no network. microsandbox is the second VM backend because it alone closes the host and the LAN by default without a daemon, root or a guard in the guest, and does it the same way on both systems; Lima stays for full VMs, desktops and containers. Firecracker is the third because it is the smallest and most used microVM monitor, with a jailer meant for running untrusted guests; it needs root, KVM and an exec path of Adytum's, so it runs in a Lima cell. bubblewrap is the best kept and most used on Linux, needs no daemon or root, and is what the two biggest coding tools already trust. WSL is Windows' only open-source VM tool that makes, runs and removes a Linux guest without an administrator, and the one Windows machines already have.
 
 ## The microsandbox driver
 
@@ -115,3 +132,14 @@ How it works, from the 1.18.0 [getting-started guide](https://raw.githubusercont
 - Stop: `systemctl poweroff` in the guest through the agent, which ends Firecracker; the unit is stopped if it lasts past 60 seconds.
 - List: the folders' `id` files and the units that run.
 - Live test (`backends.rs`), passing on desk in a Lima cell on macOS 26 with nested virtualization: see [the design](design.md#how-it-is-checked).
+
+## The WSL driver
+
+How it works, from WSL's [basic commands](https://learn.microsoft.com/windows/wsl/basic-commands) and [`wsl.conf`](https://learn.microsoft.com/windows/wsl/wsl-config) references:
+
+- Pins: Ubuntu 24.04.5's `ubuntu-24.04.5-wsl-amd64.wsl` and three nftables `.deb` files from Ubuntu's archive, in `pins.json` for x86_64, downloaded with `curl.exe` over https only and checked by sha256.
+- Create: `wsl --import <name> <folder> <rootfs> --version 2`, then as root: the packages, the `cell` user, `/etc/wsl.conf` and the way in, `/usr/local/lib/adytum/run`; then `wsl --terminate`, so `wsl.conf` applies at the first start.
+- Start: a keeper, `wsl.exe --distribution <name> --user root --exec /bin/sleep infinity`, started through PowerShell's `Start-Process` so it holds no handle of Adytum's, then `run --check`, which loads the guard and waits for systemd.
+- Exec: `wsl.exe --distribution <name> --user root --cd / --exec /usr/local/lib/adytum/run -e NAME=VALUE -t SECONDS -- <argv>`, which runs the command with `systemd-run` as the cell's uid; with `--root`, `/usr/bin/env -i` and the variables named.
+- Stop: `wsl --terminate`. List: `wsl --list --verbose`, kept to the distros whose folder holds an id and a disk. Remove: `wsl --unregister` when the folder's id is the ledger's, then the folder.
+- Live test (`wsl.rs`), passing on tower with WSL 2.0.14 (kernel 5.15.133.1) in NAT mode: see [the design](design.md#how-it-is-checked).

@@ -97,8 +97,9 @@ pub trait Drivers: Send + Sync {
 /// `lima_home`; containers through `docker` on this machine and through
 /// `nerdctl` in a Lima cell; bubblewrap cells on Linux, in a folder beside
 /// `lima_home`; microsandbox cells with a
-/// microsandbox home beside `lima_home`; and bubblewrap, microsandbox and
-/// Firecracker cells in a Lima cell.
+/// microsandbox home beside `lima_home`; bubblewrap, microsandbox and
+/// Firecracker cells in a Lima cell; and WSL cells on Windows, in a folder
+/// beside `lima_home`.
 #[cfg(feature = "lima")]
 #[derive(Debug, Clone)]
 pub struct SystemDrivers {
@@ -168,6 +169,11 @@ impl Drivers for SystemDrivers {
             (KindName::Firecracker, host @ Host::Cell { .. }) => Ok(Arc::new(crate::firecracker::Firecracker::new(host.runner()))),
             #[cfg(not(feature = "firecracker"))]
             (KindName::Firecracker, Host::Cell { .. }) => Err(unsupported("Firecracker cells in a build without the firecracker feature")),
+            #[cfg(all(feature = "wsl", windows))]
+            (KindName::Wsl, Host::Machine) => Ok(Arc::new(crate::wsl::Wsl::system(self.process_root(kind)))),
+            #[cfg(not(all(feature = "wsl", windows)))]
+            (KindName::Wsl, Host::Machine) => Err(unsupported("WSL cells here (they need Windows with WSL 2, and a build with the wsl feature)")),
+            (KindName::Wsl, Host::Cell { .. }) => Err(unsupported("a WSL cell inside another cell (WSL runs on a Windows host only)")),
         }
     }
 
@@ -226,7 +232,10 @@ mod tests {
         assert_eq!(drivers.driver(KindName::Bubblewrap, Host::Machine).is_ok(), cfg!(target_os = "linux"));
         let parent = Host::Cell { name: "adytum-p".parse().unwrap(), driver: Arc::new(FakeDriver::new()) };
         assert!(drivers.driver(KindName::Bubblewrap, parent.clone()).is_ok());
-        assert_eq!(drivers.driver(KindName::Firecracker, parent).is_ok(), cfg!(feature = "firecracker"));
+        assert_eq!(drivers.driver(KindName::Firecracker, parent.clone()).is_ok(), cfg!(feature = "firecracker"));
         assert!(matches!(drivers.driver(KindName::Firecracker, Host::Machine), Err(Error::Unsupported { .. })), "Firecracker needs root and KVM, which a Lima cell has");
+        assert_eq!(drivers.driver(KindName::Wsl, Host::Machine).is_ok(), cfg!(all(feature = "wsl", windows)));
+        assert!(matches!(drivers.driver(KindName::Wsl, parent), Err(Error::Unsupported { .. })), "WSL runs on a Windows host only");
+        assert_eq!(drivers.process_root(KindName::Wsl), std::env::temp_dir().join("wsl"));
     }
 }

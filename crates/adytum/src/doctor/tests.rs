@@ -17,6 +17,7 @@ fn fine() -> Machine {
         userns_restricted: false,
         msb: None,
         kvm: false,
+        wsl: None,
     }
 }
 
@@ -57,6 +58,19 @@ fn firecracker_is_named_where_a_lima_cell_can_nest_a_vm() {
     assert!(!get(&old, "backends").message.contains("Firecracker"));
     let tux = get(&linux(), "backend-firecracker");
     assert!(tux.verdict == Verdict::Ok && tux.message.contains("need root"), "{tux:?}");
+}
+
+#[test]
+fn wsl_is_named_on_windows_when_wsl_answers_and_says_root_can_lift_its_guard() {
+    let tower = Machine { os: "windows", limactl: None, chip: None, macos: None, wsl: Some("2.6.1.0".to_owned()), ..fine() };
+    let found = get(&tower, "backend-wsl");
+    assert_eq!(found.verdict, Verdict::Ok);
+    assert!(found.message.contains("2.6.1.0") && found.message.contains("root in any distro can lift"), "{found:?}");
+    assert!(get(&tower, "backends").message.contains("WSL distros"));
+    let none = Machine { wsl: None, ..tower };
+    assert!(get(&none, "backend-wsl").message.contains("wsl --install"));
+    assert!(is_warn(&get(&none, "backends")), "nothing to make cells with");
+    assert!(get(&fine(), "backend-wsl").message.contains("run on Windows"));
 }
 
 #[test]

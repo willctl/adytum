@@ -22,6 +22,8 @@ pub mod microsandbox;
 pub mod openshell;
 #[cfg(any(feature = "bubblewrap", feature = "microsandbox", feature = "firecracker"))]
 mod process;
+#[cfg(feature = "wsl")]
+pub mod wsl;
 #[cfg(feature = "bubblewrap")]
 pub use process::bubblewrap;
 #[cfg(any(test, feature = "testing"))]

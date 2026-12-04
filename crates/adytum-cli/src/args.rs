@@ -99,6 +99,12 @@ Usage:
                                           writes only in its folder; on Linux,
                                           or in a Lima cell made with
                                           --bubblewrap)
+  adytum create <name> --kind wsl [--sealed] [--image ubuntu-24.04]
+                                         (a WSL 2 distro of its own, on
+                                          Windows; an open one reaches the
+                                          internet, not this machine or the
+                                          LAN, behind a guard root in any
+                                          WSL distro can lift)
   adytum create <name> --kind container --image <ref>@sha256:<digest>
                        [--parent <cell>] [--sealed] [--cpus N] [--memory MiB]
                        [--runtime gvisor|runc] [--network net-x]

@@ -67,6 +67,24 @@ const FIRECRACKER_GAPS: &[&str] = &[
     "It reaches the internet.",
 ];
 
+const WSL_GAPS: &[&str] = &[
+    "Every WSL distro on this machine runs in one VM on one kernel: root in any of them, this cell's included, is root over all of them, and can lift this cell's guard, mount this machine's drives and reach the other distros' disks.",
+    "Anyone who can run wsl.exe as the user who runs Adytum is root in the cell with no password.",
+    "The guard and the sandbox cover the commands Adytum runs; a process started with wsl.exe some other way has neither.",
+    "A flaw in the WSL VM's kernel reaches every distro, and a flaw in Hyper-V reaches this machine.",
+    "Its CPUs and memory are the WSL VM's, shared with every distro.",
+];
+
+const WSL_OPEN_GAPS: &[&str] = &[
+    "Every WSL distro on this machine runs in one VM on one kernel: root in any of them, this cell's included, is root over all of them, and can lift this cell's guard, mount this machine's drives and reach the other distros' disks.",
+    "Anyone who can run wsl.exe as the user who runs Adytum is root in the cell with no password.",
+    "The guard and the sandbox cover the commands Adytum runs; a process started with wsl.exe some other way has neither.",
+    "It shares the WSL VM's network namespace with every distro, so it can reach their abstract unix sockets.",
+    "WSL forwards the ports it listens on to this machine's loopback.",
+    "A flaw in the WSL VM's kernel reaches every distro, and a flaw in Hyper-V reaches this machine.",
+    "Its CPUs and memory are the WSL VM's, shared with every distro.",
+];
+
 const BUBBLEWRAP_GAPS: &[&str] = &[
     "It shares its host's kernel: a kernel flaw is a way out.",
     "It filters no system calls beyond what an unprivileged user namespace allows.",
@@ -151,6 +169,28 @@ impl CellSpec {
                 files: "none of this machine's; only what is copied in",
                 gaps: FIRECRACKER_GAPS,
             },
+            Kind::Wsl(_) => Isolation {
+                backend: "WSL 2 distro (Hyper-V), one of the distros in this machine's WSL VM",
+                boundary: Boundary::Hypervisor,
+                user: "cell, a uid of its own with no sudo, in a systemd unit with no capabilities and no vsock; root only when the caller asks for it",
+                network: if self.sealed {
+                    "none: a network namespace of its own with only its loopback, and its uid may send nothing"
+                } else {
+                    "the internet over IPv4, through WSL's network"
+                },
+                host_loopback: if self.sealed {
+                    "closed: it has no network"
+                } else {
+                    "closed by an nftables guard on the cell's uid, loaded as root before every command, in the network namespace every WSL distro shares; root in any WSL distro can lift it"
+                },
+                lan: if self.sealed {
+                    "closed: it has no network"
+                } else {
+                    "closed by the same guard, which drops the private, carrier, link-local and loopback ranges and all IPv6"
+                },
+                files: "none of this machine's: its drives are not mounted, and its commands may not open vsock, the channel WSL serves them over; only what is copied in",
+                gaps: if self.sealed { WSL_GAPS } else { WSL_OPEN_GAPS },
+            },
             Kind::Bubblewrap => Isolation {
                 backend: if nested { "bubblewrap namespaces, in a Lima cell" } else { "bubblewrap namespaces, on this machine" },
                 boundary: Boundary::SharedKernel,
@@ -211,6 +251,18 @@ mod tests {
         assert!(open.host_loopback.contains("outside the guest") && open.network.contains("internet"), "{open:?}");
         let sealed = spec(Kind::Firecracker, Some("adytum-h"), true).isolation();
         assert!(sealed.network.starts_with("none") && sealed.lan.starts_with("closed"), "{sealed:?}");
+    }
+
+    #[test]
+    fn a_wsl_cell_says_root_in_any_distro_can_lift_its_guard() {
+        let rootfs = crate::ImagePin::new("https://example.test/r.wsl".into(), format!("sha256:{}", "0".repeat(64)), crate::Arch::X86_64).unwrap();
+        let open = spec(Kind::Wsl(crate::WslOptions { rootfs: rootfs.clone() }), None, false).isolation();
+        assert_eq!(open.boundary, Boundary::Hypervisor);
+        assert!(open.host_loopback.contains("root in any WSL distro can lift it"), "{open:?}");
+        assert!(open.gaps.iter().any(|g| g.contains("abstract unix sockets")) && open.gaps.iter().any(|g| g.contains("loopback")), "{open:?}");
+        let sealed = spec(Kind::Wsl(crate::WslOptions { rootfs }), None, true).isolation();
+        assert!(sealed.network.starts_with("none") && sealed.files.contains("vsock"), "{sealed:?}");
+        assert!(sealed.gaps.iter().any(|g| g.contains("root over all of them")), "{sealed:?}");
     }
 
     #[test]

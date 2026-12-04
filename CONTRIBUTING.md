@@ -24,6 +24,12 @@ ADYTUM_LIVE=1 cargo test -p adytum-cli --test desktop -- --nocapture --test-thre
 ADYTUM_LIVE=1 cargo test -p adytum-cli --test backends -- --nocapture --test-threads=1
 ```
 
+The WSL live test runs on Windows with WSL 2, in PowerShell, and makes distros named `adytum-test-*`:
+
+```powershell
+$env:ADYTUM_LIVE=1; cargo test -p adytum-cli --test wsl -- --nocapture --test-threads=1
+```
+
 ## Rules
 
 - Conventional Commits, with a body that says why.

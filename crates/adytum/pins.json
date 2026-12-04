@@ -56,5 +56,30 @@
       "location": "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261125-454a9e84e707-0/x86_64/ubuntu-24.04.squashfs",
       "digest": "sha256:86e493a7a0dcd622dab7caa5a7e70cf074b664f7c310110483c6427b1199c671"
     }
+  },
+  "wsl": {
+    "rootfs": {
+      "ubuntu-24.04": {
+        "location": "https://releases.ubuntu.com/noble/ubuntu-24.04.5-wsl-amd64.wsl",
+        "digest": "sha256:bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e",
+        "arch": "x86_64"
+      }
+    },
+    "packages": {
+      "x86_64": [
+        {
+          "location": "https://archive.ubuntu.com/ubuntu/pool/main/libn/libnftnl/libnftnl11_1.2.6-2build1_amd64.deb",
+          "digest": "sha256:e5bde5c9cbb95082700011f0b7ef2c0a41900b0a9fd7434f6e90448e2a7b4e50"
+        },
+        {
+          "location": "https://archive.ubuntu.com/ubuntu/pool/main/n/nftables/libnftables1_1.0.9-1build1_amd64.deb",
+          "digest": "sha256:f74276e2b0a6ab97ac1187d38f5b22a5e742e9d17bf67c1d66dacc4ede6ff923"
+        },
+        {
+          "location": "https://archive.ubuntu.com/ubuntu/pool/main/n/nftables/nftables_1.0.9-1build1_amd64.deb",
+          "digest": "sha256:539a2dec3d0178fdb401f7fc351c57b1bddb08024ede5555e33c49d944fa04eb"
+        }
+      ]
+    }
   }
 }

@@ -16,7 +16,7 @@ use async_trait::async_trait;
 
 use crate::Error;
 
-#[cfg(any(feature = "lima", feature = "openshell", feature = "container", feature = "bubblewrap", feature = "microsandbox", feature = "firecracker"))]
+#[cfg(any(feature = "lima", feature = "openshell", feature = "container", feature = "bubblewrap", feature = "microsandbox", feature = "firecracker", feature = "wsl"))]
 pub(crate) fn tail(text: &str) -> String {
     const KEPT: usize = 2000;
     let text = text.trim();
@@ -60,4 +60,11 @@ pub trait Runner: Send + Sync {
 
     /// How bytes reach a program in a cell without a forwarded port.
     async fn duplex(&self, cmd: &Command) -> Result<Duplex, Error>;
+
+    /// Starts `cmd` and leaves it running after this process ends, with no
+    /// stdin, stdout or stderr and no deadline, such as the client that
+    /// keeps a WSL cell running.
+    async fn spawn_detached(&self, cmd: &Command) -> Result<(), Error> {
+        Err(Error::Unsupported { what: format!("starting {} to run on its own here", cmd.program().to_string_lossy()) })
+    }
 }
