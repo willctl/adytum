@@ -21,6 +21,9 @@ pub enum Kind {
     Bubblewrap,
     /// A libkrun microVM through microsandbox, from a pinned OCI image.
     Microsandbox(MicrosandboxOptions),
+    /// A Firecracker microVM under its jailer, from a pinned kernel and root
+    /// file system, in a Lima cell made with `firecracker` on.
+    Firecracker,
 }
 
 /// A kind without its options: what picks a driver.
@@ -33,6 +36,7 @@ pub enum KindName {
     OpenShell,
     Bubblewrap,
     Microsandbox,
+    Firecracker,
 }
 
 impl KindName {
@@ -44,6 +48,7 @@ impl KindName {
             KindName::OpenShell => "OpenShell",
             KindName::Bubblewrap => "bubblewrap",
             KindName::Microsandbox => "microsandbox",
+            KindName::Firecracker => "Firecracker",
         }
     }
 
@@ -62,6 +67,7 @@ impl Kind {
             Kind::OpenShell => KindName::OpenShell,
             Kind::Bubblewrap => KindName::Bubblewrap,
             Kind::Microsandbox(_) => KindName::Microsandbox,
+            Kind::Firecracker => KindName::Firecracker,
         }
     }
 
@@ -71,6 +77,7 @@ impl Kind {
             (Kind::Lima(options), KindName::Container) => options.containers,
             (Kind::Lima(options), KindName::Bubblewrap) => options.bubblewrap,
             (Kind::Lima(options), KindName::Microsandbox) => options.microsandbox,
+            (Kind::Lima(options), KindName::Firecracker) => options.firecracker,
             _ => false,
         }
     }
@@ -100,11 +107,16 @@ pub struct LimaOptions {
     /// cells. Needs `nested_virtualization`.
     #[serde(default)]
     pub microsandbox: bool,
+    /// Installs the pinned Firecracker, its jailer, a guest kernel and a root
+    /// file system, so the cell can hold Firecracker cells. Needs
+    /// `nested_virtualization`.
+    #[serde(default)]
+    pub firecracker: bool,
 }
 
 impl LimaOptions {
     pub fn new(image: ImagePin) -> LimaOptions {
-        LimaOptions { image, containers: false, nested_virtualization: false, desktop: false, bubblewrap: false, microsandbox: false }
+        LimaOptions { image, containers: false, nested_virtualization: false, desktop: false, bubblewrap: false, microsandbox: false, firecracker: false }
     }
 }
 

@@ -415,6 +415,31 @@ async fn a_process_cell_is_sealed_takes_no_size_and_says_what_it_isolates() {
 }
 
 #[tokio::test]
+async fn a_firecracker_cell_runs_in_a_lima_cell_made_for_it_and_takes_no_image_ports_or_named_network() {
+    let rig = Rig::new("firecracker");
+    assert_eq!(rig.go("create adytum-test-h2 --nested-virtualization --firecracker --disk 20").await.code, 0);
+    for line in [
+        "create adytum-test-f --kind firecracker",
+        "create adytum-test-f --kind firecracker --parent adytum-test-h2 --image ubuntu-24.04",
+        "create adytum-test-f --kind firecracker --parent adytum-test-h2 --network net-a",
+        "create adytum-test-f --kind firecracker --parent adytum-test-h2 --port 18080:80",
+        "create adytum-test-f --kind firecracker --parent adytum-test-h2 --firecracker",
+    ] {
+        assert_eq!(rig.go(line).await.code, 2, "{line}");
+    }
+    assert_eq!(rig.go("create adytum-test-h --containers").await.code, 0);
+    let r = rig.go("create adytum-test-f --kind firecracker --parent adytum-test-h --json").await;
+    assert_eq!(r.json()["error"]["code"], "parent_cannot_host", "{}", r.out);
+    let r = rig.go("create adytum-test-f --kind firecracker --parent adytum-test-h2 --disk 30 --json").await;
+    assert_eq!(r.json()["error"]["code"], "child_too_big", "its disk is a file in its parent's: {}", r.out);
+    let r = rig.go("create adytum-test-f --kind firecracker --parent adytum-test-h2 --disk 4 --json").await;
+    assert_eq!(r.code, 0, "{}", r.out);
+    let v = r.json();
+    assert_eq!((v["kind"].as_str(), v["isolation"]["boundary"].as_str()), (Some("firecracker"), Some("hypervisor")));
+    assert_eq!(v["isolation"]["backend"], "Firecracker microVM (KVM) under its jailer, in a Lima cell");
+}
+
+#[tokio::test]
 async fn the_nesting_rules_answer_through_the_command() {
     let rig = Rig::new("nestrules");
     assert_eq!(rig.go("create adytum-test-v").await.code, 0);

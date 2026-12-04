@@ -97,8 +97,8 @@ pub trait Drivers: Send + Sync {
 /// `lima_home`; containers through `docker` on this machine and through
 /// `nerdctl` in a Lima cell; bubblewrap cells on Linux, in a folder beside
 /// `lima_home`; microsandbox cells with a
-/// microsandbox home beside `lima_home`; and bubblewrap and microsandbox
-/// cells in a Lima cell.
+/// microsandbox home beside `lima_home`; and bubblewrap, microsandbox and
+/// Firecracker cells in a Lima cell.
 #[cfg(feature = "lima")]
 #[derive(Debug, Clone)]
 pub struct SystemDrivers {
@@ -161,6 +161,13 @@ impl Drivers for SystemDrivers {
             (KindName::Microsandbox, Host::Machine) => Err(unsupported("microsandbox cells here (they need a Mac or Linux, and a build with the microsandbox feature)")),
             #[cfg(not(feature = "microsandbox"))]
             (KindName::Microsandbox, Host::Cell { .. }) => Err(unsupported("microsandbox cells in a build without the microsandbox feature")),
+            (KindName::Firecracker, Host::Machine) => {
+                Err(unsupported("Firecracker cells on this machine (they run in a Lima cell made with firecracker and nested virtualization on)"))
+            }
+            #[cfg(feature = "firecracker")]
+            (KindName::Firecracker, host @ Host::Cell { .. }) => Ok(Arc::new(crate::firecracker::Firecracker::new(host.runner()))),
+            #[cfg(not(feature = "firecracker"))]
+            (KindName::Firecracker, Host::Cell { .. }) => Err(unsupported("Firecracker cells in a build without the firecracker feature")),
         }
     }
 
@@ -218,6 +225,8 @@ mod tests {
         assert_eq!(drivers.process_root(KindName::Bubblewrap), std::env::temp_dir().join("bubblewrap"));
         assert_eq!(drivers.driver(KindName::Bubblewrap, Host::Machine).is_ok(), cfg!(target_os = "linux"));
         let parent = Host::Cell { name: "adytum-p".parse().unwrap(), driver: Arc::new(FakeDriver::new()) };
-        assert!(drivers.driver(KindName::Bubblewrap, parent).is_ok());
+        assert!(drivers.driver(KindName::Bubblewrap, parent.clone()).is_ok());
+        assert_eq!(drivers.driver(KindName::Firecracker, parent).is_ok(), cfg!(feature = "firecracker"));
+        assert!(matches!(drivers.driver(KindName::Firecracker, Host::Machine), Err(Error::Unsupported { .. })), "Firecracker needs root and KVM, which a Lima cell has");
     }
 }

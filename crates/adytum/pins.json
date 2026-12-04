@@ -23,5 +23,38 @@
       "location": "https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/microsandbox-linux-x86_64.tar.gz",
       "digest": "sha256:1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0"
     }
+  },
+  "firecracker": {
+    "version": "1.18.0",
+    "aarch64": {
+      "location": "https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz",
+      "digest": "sha256:2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2"
+    },
+    "x86_64": {
+      "location": "https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz",
+      "digest": "sha256:1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd"
+    }
+  },
+  "firecracker-kernel": {
+    "version": "6.1.188",
+    "aarch64": {
+      "location": "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261125-454a9e84e707-0/aarch64/vmlinux-6.1.188",
+      "digest": "sha256:1e92460f556e7f63fd7ce5c7e5e3b485a1a858af8303c4f8891a0d7ea1dc289f"
+    },
+    "x86_64": {
+      "location": "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261125-454a9e84e707-0/x86_64/vmlinux-6.1.188",
+      "digest": "sha256:c4a387bc61810cc7d3b8fab6136964cbcdb4007a7b6586c08361b83595791648"
+    }
+  },
+  "firecracker-rootfs": {
+    "version": "24.04",
+    "aarch64": {
+      "location": "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261125-454a9e84e707-0/aarch64/ubuntu-24.04.squashfs",
+      "digest": "sha256:9a038be60966e86050f2aeb41b201e886d1e5cb9207bd399ea01a0dc5a5ae7f9"
+    },
+    "x86_64": {
+      "location": "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261125-454a9e84e707-0/x86_64/ubuntu-24.04.squashfs",
+      "digest": "sha256:86e493a7a0dcd622dab7caa5a7e70cf074b664f7c310110483c6427b1199c671"
+    }
   }
 }

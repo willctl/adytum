@@ -172,8 +172,9 @@ fn parent_can_hold_it(spec: &CellSpec, cells: &[Cell]) -> Result<(), Refusal> {
         return Err(Refusal::new(RefusalCode::ParentSealed, format!("{name} is sealed, so {} must be sealed too.", spec.name), "Make the cell sealed."));
     }
     let (have, want) = (parent.spec.resources, spec.resources);
-    // A container's disk is its parent's, so only a VM's disk must fit.
-    let disk_too_big = spec.kind.name() == crate::KindName::Lima && want.disk_gib > have.disk_gib;
+    // A container's disk is its parent's, so only a VM's disk must fit: a
+    // Lima cell's, and a Firecracker cell's, which is a file in its parent.
+    let disk_too_big = matches!(spec.kind.name(), crate::KindName::Lima | crate::KindName::Firecracker) && want.disk_gib > have.disk_gib;
     if want.cpus > have.cpus || want.memory_mib > have.memory_mib || disk_too_big {
         return Err(Refusal::new(
             RefusalCode::ChildTooBig,

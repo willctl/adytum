@@ -61,6 +61,12 @@ const MICROSANDBOX_GAPS: &[&str] = &[
     "microsandbox is before 1.0; Adytum pins the version it was tested on.",
 ];
 
+const FIRECRACKER_GAPS: &[&str] = &[
+    "A flaw in Firecracker or KVM reaches the Lima cell it runs in, as the jailer's unprivileged user in a chroot of its own.",
+    "Its network rules run in the Lima cell, so root in that cell can lift them; root in the Firecracker guest cannot.",
+    "It reaches the internet.",
+];
+
 const BUBBLEWRAP_GAPS: &[&str] = &[
     "It shares its host's kernel: a kernel flaw is a way out.",
     "It filters no system calls beyond what an unprivileged user namespace allows.",
@@ -131,6 +137,20 @@ impl CellSpec {
                 files: "none of this machine's; only what is copied in",
                 gaps: MICROSANDBOX_GAPS,
             },
+            Kind::Firecracker => Isolation {
+                backend: "Firecracker microVM (KVM) under its jailer, in a Lima cell",
+                boundary: Boundary::Hypervisor,
+                user: "cell, uid 1000 with no sudo and a locked root password; root only when the caller asks for it",
+                network: if self.sealed {
+                    "none: the microVM has no network card"
+                } else {
+                    "the internet, through a TAP device in a network namespace of its own in the Lima cell"
+                },
+                host_loopback: if self.sealed { "closed: it has no network" } else { "closed by nftables in its namespace, outside the guest, and by the Lima cell's firewall" },
+                lan: if self.sealed { "closed: it has no network" } else { "closed by the same rules, which drop the private, carrier, link-local and loopback ranges" },
+                files: "none of this machine's; only what is copied in",
+                gaps: FIRECRACKER_GAPS,
+            },
             Kind::Bubblewrap => Isolation {
                 backend: if nested { "bubblewrap namespaces, in a Lima cell" } else { "bubblewrap namespaces, on this machine" },
                 boundary: Boundary::SharedKernel,
@@ -182,6 +202,15 @@ mod tests {
         let open = spec(Kind::Microsandbox(crate::MicrosandboxOptions { image }), None, false).isolation();
         assert_eq!(open.boundary, Boundary::Hypervisor);
         assert!(open.host_loopback.contains("outside the guest") && open.network.contains("public internet"), "{open:?}");
+    }
+
+    #[test]
+    fn a_firecracker_cell_is_a_vm_closed_outside_its_guest() {
+        let open = spec(Kind::Firecracker, Some("adytum-h"), false).isolation();
+        assert_eq!(open.boundary, Boundary::Hypervisor);
+        assert!(open.host_loopback.contains("outside the guest") && open.network.contains("internet"), "{open:?}");
+        let sealed = spec(Kind::Firecracker, Some("adytum-h"), true).isolation();
+        assert!(sealed.network.starts_with("none") && sealed.lan.starts_with("closed"), "{sealed:?}");
     }
 
     #[test]
