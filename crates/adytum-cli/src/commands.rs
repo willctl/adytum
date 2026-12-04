@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use adytum::{Cell, CellName, CellSpec, CellState, ContainerOptions, GuestUser, Kind, LimaOptions, MicrosandboxOptions, OciImage, Port, Resources, Runtime, Wall};
+use adytum::{Cell, CellName, CellSpec, CellState, ContainerOptions, GuestUser, Kind, LimaOptions, MicrosandboxOptions, OciImage, Port, Resources, Runtime, Wall, WslOptions};
 use adytum::{Cells, ExecOpts, Report};
 use serde_json::{json, Value};
 
@@ -174,7 +174,32 @@ fn spec_from(args: &CreateArgs, name: CellName, parent: Option<&Cell>) -> Result
             }
             Kind::Bubblewrap
         }
-        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, microsandbox, firecracker or bubblewrap.")),
+        "wsl" => {
+            lima_flags(args)?;
+            let no = |flag: &str| {
+                usage(
+                    format!("A WSL cell takes no --{flag}."),
+                    format!("Leave --{flag} out: every WSL distro shares the WSL VM's CPUs, memory and network, and WSL publishes no ports of Adytum's."),
+                )
+            };
+            for (flag, given) in [
+                ("runtime", args.runtime.is_some()),
+                ("cpus", args.cpus.is_some()),
+                ("memory", args.memory_mib.is_some()),
+                ("disk", args.disk_gib.is_some()),
+                ("network", args.network.is_some()),
+                ("port", !args.ports.is_empty()),
+            ] {
+                if given {
+                    return Err(no(flag));
+                }
+            }
+            let name = args.image.as_deref().unwrap_or(adytum::wsl::DEFAULT_ROOTFS);
+            let rootfs = adytum::wsl::rootfs(name)
+                .ok_or_else(|| usage(format!("There is no WSL root file system named {name:?}."), format!("Use one of: {}.", adytum::wsl::rootfs_names().join(", "))))?;
+            Kind::Wsl(WslOptions { rootfs })
+        }
+        other => return Err(usage(format!("There is no kind of cell named {other:?}."), "Use --kind lima, container, microsandbox, firecracker, bubblewrap or wsl.")),
     };
     let kind_is_process = kind.name().is_process_cell();
     // A cell in a cell keeps its parent's wall, and is sealed if the parent is.
@@ -397,10 +422,13 @@ async fn until_interrupted() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// `<name>:<path>` is a path inside a cell; anything else is on the host.
+/// `<name>:<path>` is a path inside a cell; anything else is on the host,
+/// a Windows path such as `C:\work` among them, since no cell's name is one
+/// letter.
 fn guest_side(side: &str) -> Option<(&str, &str)> {
     let (name, path) = side.split_once(':')?;
-    (!name.is_empty() && !name.contains('/')).then_some((name, path))
+    let drive = name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic());
+    (!name.is_empty() && !drive && !name.contains(['/', '\\'])).then_some((name, path))
 }
 
 fn absolute(path: &str) -> Result<PathBuf, Failure> {
@@ -458,6 +486,19 @@ fn tree(cells: &[Cell], parent: Option<&CellName>, depth: usize, lines: &mut Vec
         lines.push(format!("{}{}  {state}  {}  {kind}  {boundary}", "  ".repeat(depth), cell.spec.name, cell.spec.wall));
         if depth < 8 {
             tree(cells, Some(&cell.spec.name), depth + 1, lines);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::guest_side;
+
+    #[test]
+    fn a_side_is_in_a_cell_only_when_it_names_one() {
+        assert_eq!(guest_side("adytum-a:/home/cell/x"), Some(("adytum-a", "/home/cell/x")));
+        for host in ["C:\\Users\\x\\big.bin", "c:/work/x", "./a:b", "dir/a:b", "dir\\a:b", ":x", "plain"] {
+            assert_eq!(guest_side(host), None, "{host}");
         }
     }
 }

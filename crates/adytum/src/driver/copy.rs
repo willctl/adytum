@@ -40,7 +40,18 @@ pub(crate) fn host_tar(folder: &Path) -> Result<Option<Command>, Error> {
         return Ok(None);
     }
     names.sort();
-    Ok(Some(Command::new("tar").args(["-c", "-f", "-", "--no-xattrs", "--no-acls", "-C"]).arg(folder).args(names).env("COPYFILE_DISABLE", "1").pass_env(&["PATH"])))
+    Ok(Some(tar().args(["-c", "-f", "-", "--no-xattrs", "--no-acls", "-C"]).arg(folder).args(names).env("COPYFILE_DISABLE", "1")))
+}
+
+/// This machine's `tar`. On Windows it is the one Windows ships, since a tar
+/// found first on PATH, such as Git's, reads `C:\` as the name of a remote
+/// host.
+fn tar() -> Command {
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        return Command::new(Path::new(&root).join("System32").join("tar.exe")).pass_env(&["PATH", "SystemRoot"]);
+    }
+    Command::new("tar").pass_env(&["PATH"])
 }
 
 fn strs(parts: &[&str]) -> Vec<String> {
@@ -180,7 +191,7 @@ async fn fetch_into(ch: &Channel<'_>, guest: &str, host: &Path) -> Result<(), Er
     let pumped = tokio::time::timeout(ch.deadline, async {
         if is_dir {
             std::fs::create_dir_all(host).map_err(|source| Error::Io { what: "make the folder to copy into", source })?;
-            let tar = Command::new("tar").args(["-x", "-f", "-", "-C"]).arg(host).pass_env(&["PATH"]);
+            let tar = tar().args(["-x", "-f", "-", "-C"]).arg(host);
             let tar = unpack.insert(ch.local.duplex(&tar).await?);
             pump(&mut from, tar).await
         } else {

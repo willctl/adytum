@@ -1,10 +1,10 @@
 # Adytum
 
-Adytum makes sealed cells on one machine. A cell is a Lima VM, a microsandbox microVM, a Firecracker microVM or a container inside a Lima VM, or a process cell: a folder whose commands each run in a bubblewrap sandbox, on Linux or in a Lima cell. Every cell is behind a wall: a label that keeps it apart from cells with other labels. Programs in a cell cannot reach the host, run as an unprivileged user, and get files only through a copy you start. Every cell says which backend runs it and what it does and does not isolate. Adytum is a Rust library and a command, `adytum`.
+Adytum makes sealed cells on one machine. A cell is a Lima VM, a microsandbox microVM, a Firecracker microVM, a container inside a Lima VM, a WSL distro on Windows, or a process cell: a folder whose commands each run in a bubblewrap sandbox, on Linux or in a Lima cell. Every cell is behind a wall: a label that keeps it apart from cells with other labels. Programs in a cell cannot reach the host, run as an unprivileged user, and get files only through a copy you start. Every cell says which backend runs it and what it does and does not isolate. Adytum is a Rust library and a command, `adytum`.
 
 ## Install
 
-You need Rust, and [Lima](https://lima-vm.io) 2.1.2 for VM cells. bubblewrap cells need [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or later on Linux, or a Lima cell made with `--bubblewrap`; microsandbox cells need [microsandbox](https://github.com/superradcompany/microsandbox) 0.8.4's `msb` on PATH (and KVM on Linux), or a Lima cell made with `--microsandbox --nested-virtualization`; Firecracker cells need a Lima cell made with `--firecracker --nested-virtualization`, which installs Firecracker itself.
+You need Rust, and [Lima](https://lima-vm.io) 2.1.2 for VM cells. bubblewrap cells need [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or later on Linux, or a Lima cell made with `--bubblewrap`; microsandbox cells need [microsandbox](https://github.com/superradcompany/microsandbox) 0.8.4's `msb` on PATH (and KVM on Linux), or a Lima cell made with `--microsandbox --nested-virtualization`; Firecracker cells need a Lima cell made with `--firecracker --nested-virtualization`, which installs Firecracker itself. WSL cells need Windows with WSL 2 (`wsl --install --no-distribution`) on x86_64.
 
 ```text
 cargo install --path crates/adytum-cli
@@ -59,6 +59,13 @@ adytum create adytum-micro --kind firecracker --parent adytum-fc --cpus 1 --memo
 adytum start adytum-micro && adytum exec adytum-micro -- id -un    # cell
 ```
 
+On Windows, a WSL cell is a WSL 2 distro of its own, imported from an Ubuntu 24.04 root file system pinned by sha256, with the Windows drives, Windows programs and graphical apps turned off. Commands run as `cell`, with a uid of its own and no sudo, in a systemd sandbox with no capabilities. An open one reaches the internet, and nothing on this machine or its LAN, through an nftables guard in the distro that matches the cell's uid; a sealed one has no network. Every WSL distro shares one VM and one kernel, so root in any of them can lift the guard, and anyone who can run `wsl.exe` as you is root in the cell:
+
+```text
+adytum create adytum-win --kind wsl
+adytum start adytum-win && adytum exec adytum-win -- id -un    # cell
+```
+
 A process cell is a folder and a sandbox around each command, with no network at all, so it is always sealed and starts at once:
 
 ```text
@@ -86,7 +93,7 @@ Cell names are `adytum-` and lowercase letters, digits and dashes. Every command
 
 ## The library
 
-`Cells` is the one way to change a cell's life, so the ledger always knows what exists. It gets each cell's driver from `Drivers`: `SystemDrivers` runs Lima on this machine, containers in Lima cells, microsandbox cells here and in Lima cells, Firecracker cells in Lima cells, and bubblewrap cells on Linux and in Lima cells. The features are `lima`, `container`, `microsandbox`, `firecracker` and `bubblewrap` (all on by default), `openshell` for a driver for OpenShell sandboxes, `doctor` for the setup checks, and `testing` for a fake driver and a fake runner.
+`Cells` is the one way to change a cell's life, so the ledger always knows what exists. It gets each cell's driver from `Drivers`: `SystemDrivers` runs Lima on this machine, containers in Lima cells, microsandbox cells here and in Lima cells, Firecracker cells in Lima cells, bubblewrap cells on Linux and in Lima cells, and WSL cells on Windows. The features are `lima`, `container`, `microsandbox`, `firecracker`, `bubblewrap` and `wsl` (all on by default), `openshell` for a driver for OpenShell sandboxes, `doctor` for the setup checks, and `testing` for a fake driver and a fake runner.
 
 ```rust,no_run
 use std::sync::Arc;
@@ -130,7 +137,7 @@ async fn main() -> adytum::Result<()> {
 - A VM is a strong wall, not a perfect one: a flaw in the hypervisor reaches the host. A container is a weaker wall than a VM: a flaw in gVisor, or in the parent's kernel for a container under runc, gives root in the parent VM, and root there can lift the parent's firewall and reach the host's loopback.
 - A wall is a label. Adytum keeps walls apart and never learns what one means, so who may use a wall is decided by whatever drives Adytum.
 - Adytum acts for the person who runs it. Anyone who can run commands as you can run `adytum` as you.
-- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox or Firecracker cell, which has no network. The firewall closes the host and private networks, not the internet.
+- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox, Firecracker or WSL cell, which has no network. The firewall closes the host and private networks, not the internet.
 - A VM needs about 20 GiB free where `ADYTUM_HOME` lives.
 
 [The design](docs/design.md) says what Adytum promises and why. To work on Adytum, see [CONTRIBUTING.md](CONTRIBUTING.md).

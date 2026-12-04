@@ -45,6 +45,8 @@ pub struct Machine {
     pub msb: Option<String>,
     /// Whether `/dev/kvm` is here, which microsandbox needs on Linux.
     pub kvm: bool,
+    /// The WSL version `wsl --version` gives on Windows, such as `2.6.1.0`.
+    pub wsl: Option<String>,
 }
 
 /// The oldest bubblewrap with `--disable-userns`, which Adytum passes.
@@ -155,6 +157,13 @@ pub async fn gather() -> Machine {
     let bwrap = if os == "linux" { ask("bwrap", vec!["--version".to_owned()]).await.and_then(|text| version(&text)) } else { None };
     let msb = ask("msb", vec!["--version".to_owned()]).await.and_then(|text| version(&text));
     let kvm = Path::new("/dev/kvm").exists();
+    let wsl = if os == "windows" {
+        let cmd =
+            Command::new("wsl").arg("--version").env("WSL_UTF8", "1").pass_env(&["PATH", "SystemRoot", "windir", "USERPROFILE", "LOCALAPPDATA"]).deadline(Duration::from_secs(15));
+        runner.run(&cmd).await.ok().filter(crate::exec::Output::success).and_then(|out| version(&out.stdout_lossy().replace('\0', "")))
+    } else {
+        None
+    };
     let userns_restricted = std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").is_ok_and(|v| v.trim() == "1");
     Machine {
         limactl,
@@ -170,6 +179,7 @@ pub async fn gather() -> Machine {
         userns_restricted,
         msb,
         kvm,
+        wsl,
     }
 }
 
@@ -200,6 +210,7 @@ pub fn checks(machine: &Machine) -> Vec<Finding> {
     out.push(bubblewrap(machine));
     out.push(microsandbox(machine));
     out.push(firecracker(machine));
+    out.push(wsl(machine));
     out.push(backends(machine));
     out.push(disk(machine.free_bytes));
     out.extend(ledger(&machine.ledger));
@@ -356,6 +367,20 @@ fn firecracker(machine: &Machine) -> Finding {
     Finding::ok(id, "Firecracker cells need a Lima cell with nested virtualization, which this machine cannot make, so they cannot run here.")
 }
 
+fn wsl(machine: &Machine) -> Finding {
+    let id = "backend-wsl";
+    if machine.os != "windows" {
+        return Finding::ok(id, "WSL cells run on Windows with WSL 2.");
+    }
+    let Some(version) = machine.wsl.as_deref() else {
+        return Finding::ok(id, "wsl.exe did not answer, so WSL cells cannot run here; install WSL 2 with `wsl --install --no-distribution` to make them.");
+    };
+    Finding::ok(
+        id,
+        format!("WSL cells can run here with WSL {version}: a distro each, in the one WSL VM every distro shares, where root in any distro can lift an open cell's guard."),
+    )
+}
+
 /// Which kinds of cell this machine can make, from the findings above, in
 /// one line a person can read.
 fn backends(machine: &Machine) -> Finding {
@@ -371,11 +396,14 @@ fn backends(machine: &Machine) -> Finding {
     if machine.msb.as_deref() == Some(crate::microsandbox::VERSION) && (machine.os != "linux" || machine.kvm) {
         kinds.push("microsandbox cells (microVMs)");
     }
+    if machine.os == "windows" && machine.wsl.is_some() {
+        kinds.push("WSL distros (Hyper-V, one WSL VM shared by every distro)");
+    }
     if machine.os == "linux" && machine.bwrap.is_some() && !machine.userns_restricted {
         kinds.push("bubblewrap cells (namespaces, this machine's kernel)");
     }
     if kinds.is_empty() {
-        return Finding::warn("backends", "This machine can make no kind of cell yet.", "Install Lima, or on Linux bubblewrap.");
+        return Finding::warn("backends", "This machine can make no kind of cell yet.", "Install Lima, on Linux bubblewrap, or on Windows WSL 2.");
     }
     Finding::ok("backends", format!("Cells this machine can make: {}. `adytum ls --json` says what each cell isolates.", kinds.join("; ")))
 }

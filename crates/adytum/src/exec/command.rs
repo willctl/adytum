@@ -113,6 +113,41 @@ impl Command {
         std::iter::once(&self.program).chain(self.args.iter()).map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
+    /// `self` started by PowerShell's `Start-Process` from `shell`, which
+    /// gives the child no handle of this process. On Windows a child inherits
+    /// every inheritable handle, the pipes a caller reads this process's output
+    /// through among them, so a child left running would hold them open and
+    /// the caller would wait for ever. The arguments must need no quoting.
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_process(&self, program: &Path, shell: &Path) -> Result<Command, Error> {
+        use std::fmt::Write as _;
+        let unsupported = |what: &str| Error::Unsupported { what: format!("{what} in a command left running on Windows") };
+        if !self.raw_args.is_empty() {
+            return Err(unsupported("raw arguments"));
+        }
+        let program = program.to_str().ok_or_else(|| unsupported("a program path that is not UTF-8"))?;
+        let mut args = Vec::new();
+        for a in &self.args {
+            let a = a.to_str().ok_or_else(|| unsupported("an argument that is not UTF-8"))?;
+            if a.is_empty() || a.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control()) {
+                return Err(unsupported("an argument that needs quoting"));
+            }
+            args.push(a);
+        }
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let mut script = format!("$ErrorActionPreference = 'Stop'; Start-Process -WindowStyle Hidden -FilePath {}", quote(program));
+        if !args.is_empty() {
+            let _ = write!(script, " -ArgumentList {}", quote(&args.join(" ")));
+        }
+        if let Some(dir) = &self.cwd {
+            let dir = dir.to_str().ok_or_else(|| unsupported("a working folder that is not UTF-8"))?;
+            let _ = write!(script, " -WorkingDirectory {}", quote(dir));
+        }
+        let mut c = Command::new(shell).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]);
+        c.env.clone_from(&self.env);
+        Ok(c)
+    }
+
     /// Every child starts from here: its own process group, and on Windows
     /// no console window.
     pub(crate) fn to_std(&self) -> Result<std::process::Command, Error> {
@@ -139,7 +174,7 @@ impl Command {
 }
 
 /// A bare name is looked up in the command's `PATH`, else this process's.
-fn resolve(cmd: &Command) -> Result<PathBuf, Error> {
+pub(crate) fn resolve(cmd: &Command) -> Result<PathBuf, Error> {
     let program = cmd.program();
     if program.is_empty() {
         return Err(Error::Unsupported { what: "a command with no program".to_owned() });
@@ -198,6 +233,35 @@ impl fmt::Debug for Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_left_running_starts_through_start_process_with_its_environment() {
+        let cmd = Command::new("wsl").env("WSLENV", "").args(["--distribution", "adytum-a", "--exec", "/bin/sleep", "infinity"]);
+        let shell = Path::new("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
+        let start = cmd.start_process(Path::new("C:/Program Files/O'Brien/wsl.exe"), shell).unwrap();
+        assert_eq!(start.program(), shell.as_os_str());
+        assert_eq!(start.env_vars(), cmd.env_vars());
+        let argv = start.argv();
+        assert_eq!(argv[1..5], ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        assert_eq!(
+            argv[5],
+            "$ErrorActionPreference = 'Stop'; Start-Process -WindowStyle Hidden -FilePath 'C:/Program Files/O''Brien/wsl.exe' -ArgumentList '--distribution adytum-a --exec /bin/sleep infinity'"
+        );
+    }
+
+    #[test]
+    fn a_command_left_running_takes_no_argument_that_needs_quoting() {
+        let shell = Path::new("powershell.exe");
+        for bad in ["", "two words", "say\"hi\"", "tab\there", "line\nbreak"] {
+            let err = Command::new("wsl").arg(bad).start_process(Path::new("wsl.exe"), shell).unwrap_err();
+            assert!(matches!(err, Error::Unsupported { .. }), "{bad:?}: {err:?}");
+        }
+        #[cfg(windows)]
+        {
+            let err = Command::new("wsl").raw_arg("x").start_process(Path::new("wsl.exe"), shell).unwrap_err();
+            assert!(matches!(err, Error::Unsupported { .. }));
+        }
+    }
 
     #[test]
     fn debug_names_variables_but_never_values() {

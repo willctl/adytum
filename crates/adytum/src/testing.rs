@@ -89,6 +89,15 @@ impl Runner for FakeRunner {
         let control = Replayed(Output { stdout: Vec::new(), ..out.clone() });
         Ok(Duplex::from_parts(Box::new(io::Cursor::new(out.stdout)), Box::new(Kept(written)), Box::new(control)))
     }
+
+    /// Kept as a call; a failed answer is a failed start.
+    async fn spawn_detached(&self, cmd: &Command) -> Result<(), Error> {
+        let out = self.take(cmd).0;
+        if out.success() {
+            return Ok(());
+        }
+        Err(Error::Spawn { program: cmd.program().to_owned(), source: io::Error::other(out.stderr_lossy()) })
+    }
 }
 
 struct Kept(Arc<Mutex<Vec<u8>>>);

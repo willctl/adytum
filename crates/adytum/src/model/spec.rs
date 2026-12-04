@@ -24,6 +24,9 @@ pub enum Kind {
     /// A Firecracker microVM under its jailer, from a pinned kernel and root
     /// file system, in a Lima cell made with `firecracker` on.
     Firecracker,
+    /// A WSL 2 distro of its own on a Windows host, imported from a pinned
+    /// root file system.
+    Wsl(WslOptions),
 }
 
 /// A kind without its options: what picks a driver.
@@ -37,6 +40,7 @@ pub enum KindName {
     Bubblewrap,
     Microsandbox,
     Firecracker,
+    Wsl,
 }
 
 impl KindName {
@@ -49,6 +53,7 @@ impl KindName {
             KindName::Bubblewrap => "bubblewrap",
             KindName::Microsandbox => "microsandbox",
             KindName::Firecracker => "Firecracker",
+            KindName::Wsl => "WSL",
         }
     }
 
@@ -68,6 +73,7 @@ impl Kind {
             Kind::Bubblewrap => KindName::Bubblewrap,
             Kind::Microsandbox(_) => KindName::Microsandbox,
             Kind::Firecracker => KindName::Firecracker,
+            Kind::Wsl(_) => KindName::Wsl,
         }
     }
 
@@ -124,6 +130,14 @@ impl LimaOptions {
 #[serde(deny_unknown_fields)]
 pub struct MicrosandboxOptions {
     pub image: OciImage,
+}
+
+/// What a WSL cell is made from: a root file system archive, pinned by
+/// sha256, for the host's architecture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WslOptions {
+    pub rootfs: ImagePin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +354,7 @@ mod tests {
     fn states_and_kinds_are_snake_case() {
         assert_eq!(serde_json::to_string(&CellState::Removing).unwrap(), "\"removing\"");
         assert_eq!(serde_json::to_string(&KindName::OpenShell).unwrap(), "\"openshell\"");
+        assert_eq!(serde_json::to_string(&KindName::Wsl).unwrap(), "\"wsl\"");
         assert_eq!(serde_json::to_string(&Arch::X86_64).unwrap(), "\"x86_64\"");
     }
 }

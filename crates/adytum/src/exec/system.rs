@@ -16,6 +16,8 @@ use crate::exec::{Command, Output, Runner};
 use crate::Error;
 
 const GRACE: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const DETACH_DEADLINE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct SystemRunner {
@@ -200,6 +202,56 @@ impl Runner for SystemRunner {
         let reader = child.stderr.take().map(|pipe| tokio::spawn(forward_chunks(pipe, send)));
         let control = SystemControl { child, pgid, stderr: Some(stderr), reader, deadline: cmd.deadline_limit(), grace: self.grace };
         Ok(Duplex::from_parts(Box::new(stdout), Box::new(stdin), Box::new(control)))
+    }
+
+    /// Dropping a `std` child leaves it running.
+    #[cfg(not(windows))]
+    async fn spawn_detached(&self, cmd: &Command) -> Result<(), Error> {
+        cmd.to_std()?
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|source| Error::Spawn { program: cmd.program().to_owned(), source })
+    }
+
+    /// The child starts through `Start-Process`, so it holds no handle of
+    /// this process (see [`Command::start_process`]), from a PowerShell in a
+    /// process group of its own and out of this process's job where the job
+    /// allows it, so the child outlives this process.
+    #[cfg(windows)]
+    async fn spawn_detached(&self, cmd: &Command) -> Result<(), Error> {
+        use std::os::windows::process::CommandExt as _;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        const NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let root = cmd.env_vars().get(std::ffi::OsStr::new("SystemRoot")).cloned().or_else(|| std::env::var_os("SystemRoot"));
+        let root = root.ok_or_else(|| Error::Unsupported { what: "a Windows without SystemRoot set".to_owned() })?;
+        let shell = std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let program = super::command::resolve(cmd)?;
+        let start = cmd.start_process(&program, &shell)?.env("SystemRoot", &root);
+        let mut c = start.to_std()?;
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        c.creation_flags(NO_WINDOW | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB);
+        let mut c = tokio::process::Command::from(c);
+        c.kill_on_drop(true);
+        let child = match c.spawn() {
+            Ok(child) => child,
+            Err(_) => {
+                c.creation_flags(NO_WINDOW | NEW_PROCESS_GROUP);
+                c.spawn().map_err(|source| Error::Spawn { program: shell.clone().into_os_string(), source })?
+            }
+        };
+        let what = format!("starting {} through Start-Process", program.display());
+        let Ok(waited) = tokio::time::timeout(DETACH_DEADLINE, child.wait_with_output()).await else {
+            return Err(Error::Tool { what, status: None, stderr: "It did not finish before its deadline and was stopped.".to_owned() });
+        };
+        let out = waited.map_err(|source| Error::Child { what: "waiting for Start-Process", source })?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(Error::Tool { what, status: out.status.code(), stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned() })
     }
 }
 
