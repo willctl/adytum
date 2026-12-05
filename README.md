@@ -94,10 +94,12 @@ adytum screen adytum-ff wait                 # until the screen stops changing
 pbpaste | adytum clipboard adytum-ff set     # 3 pastes or 60 s, then empty
 adytum cp ./report.pdf adytum-ff:            # lands in ~/Inbox
 adytum cp adytum-ff:Downloads/invoice.pdf .  # a path under the cell's home
-adytum mcp adytum-ff                         # the same, as an MCP server on stdio
+adytum browser adytum-ff snapshot            # the page, with a ref per element
+adytum browser adytum-ff click '{"ref":"e12"}'  # at the screen, as a person
+adytum mcp adytum-ff                         # all of it, as an MCP server on stdio
 ```
 
-While a person is connected through `adytum view`, `adytum screen` input is refused with `screen_in_use`, unless `--shared` says the two are working together; `adytum screen <cell> status` says whether someone is viewing. Typed text and clipboard text go in on stdin, never as arguments. A desktop cell made before the window manager and screen tools were part of the desktop gets them from `adytum screen <cell> setup`. [The Firefox recipe](docs/recipes/firefox.md) puts Firefox in a desktop cell, driven by Mozilla's MCP server or at the screen, and [operating a cell](docs/operating.md) says how a person and an agent share one.
+While a person is connected through `adytum view`, `adytum screen` input is refused with `screen_in_use`, unless `--shared` says the two are working together; `adytum screen <cell> status` says whether someone is viewing. Typed text and clipboard text go in on stdin, never as arguments. A desktop cell made before the window manager and screen tools were part of the desktop gets them from `adytum screen <cell> setup`. [The Firefox recipe](docs/recipes/firefox.md) puts Firefox in a desktop cell as a normal browser, driven through the Adytum hand (an extension the owner sees at work) and at the screen, with `adytum browser`, and [operating a cell](docs/operating.md) says how a person and an agent share one.
 
 `adytum exec --root` runs a command as root, for provisioning. `adytum exec --detach` starts a command in a Lima cell as a systemd unit of its own and returns, for a program that keeps running, such as a browser: a plain `exec` waits until every process that holds its output has ended.
 
