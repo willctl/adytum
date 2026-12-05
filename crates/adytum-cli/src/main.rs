@@ -1,5 +1,6 @@
 mod args;
 mod commands;
+mod mcp;
 
 use std::io::Write;
 use std::path::PathBuf;

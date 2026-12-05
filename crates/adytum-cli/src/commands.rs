@@ -5,18 +5,20 @@ use adytum::{Cell, CellName, CellSpec, CellState, ContainerOptions, GuestUser, K
 use adytum::{Cells, ExecOpts, Report};
 use serde_json::{json, Value};
 
-use crate::args::{Command, CreateArgs, Usage};
+use adytum::lima::desktop::{Button, Desktop, Direction, Point};
+
+use crate::args::{ClipboardAction, Command, CreateArgs, ScreenAction, Usage};
 use crate::{Context, Done, Failure};
 
 const DEFAULT_WALL: &str = "wall_default";
 
-struct Session {
-    cells: Cells,
+pub(crate) struct Session {
+    pub(crate) cells: Cells,
     report: Report,
 }
 
 impl Session {
-    async fn open(ctx: &Context, err: &mut dyn Write) -> Result<Session, Failure> {
+    pub(crate) async fn open(ctx: &Context, err: &mut dyn Write) -> Result<Session, Failure> {
         let cells = Cells::open(&ctx.home, ctx.drivers.clone())?;
         let report = cells.reconcile().await?;
         for (what, names) in [("removed the half-made or vanished cell", &report.removed), ("finished removing", &report.finished)] {
@@ -53,7 +55,10 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
     // refused line leaves no trace on disk.
     match command {
         Command::Help => Ok(Done::new(json!({}), String::new())),
-        Command::Version => Ok(Done::new(json!({ "version": env!("CARGO_PKG_VERSION") }), format!("adytum {}", env!("CARGO_PKG_VERSION")))),
+        Command::Version => Ok(Done::new(
+            json!({ "version": env!("CARGO_PKG_VERSION"), "commit": env!("ADYTUM_COMMIT") }),
+            format!("adytum {} ({})", env!("CARGO_PKG_VERSION"), env!("ADYTUM_COMMIT")),
+        )),
         Command::Doctor => doctor().await,
         Command::Create(args) => create(ctx, err, &args).await,
         Command::Start(name) => {
@@ -79,15 +84,42 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
             let wall = wall.map(|w| w.parse::<Wall>().map_err(|e| usage(format!("{e}."), "Write a wall like wall_work."))).transpose()?;
             clone(ctx, err, &from, to, wall, &ports).await
         }
-        Command::Exec { name, argv, root } => exec(ctx, &name, &argv, root, out, err, json).await,
-        Command::View(name) => view(ctx, &name, out, err, json).await,
+        Command::Exec { name, argv, root, detach: false } => exec(ctx, &name, &argv, root, out, err, json).await,
+        Command::Exec { name, argv, root, detach: true } => detached(ctx, &name, &argv, root, err).await,
+        Command::View { name, open } => view(ctx, &name, open, out, err, json).await,
+        Command::Screen { name, action, shared } => screen(ctx, &name, action, shared, out, err, json).await,
+        Command::Clipboard { name, action } => clipboard(ctx, &name, action, out, err, json).await,
+        Command::Mcp(name) => crate::mcp::serve(ctx, &name, err).await,
         Command::Cp { src, dst, owner } => copy(ctx, err, &src, &dst, owner.as_deref()).await,
         Command::Ls => list(ctx, err).await,
     }
 }
 
+/// Which build this is, and whether the `adytum` on PATH is the same one:
+/// agents run whatever comes first, so two builds on one machine skew.
+fn build_findings() -> Vec<adytum::doctor::Finding> {
+    use adytum::doctor::Finding;
+    let this = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    let built = Finding::ok("build", format!("This is adytum {} at commit {}.", env!("CARGO_PKG_VERSION"), env!("ADYTUM_COMMIT")));
+    let exe = if cfg!(windows) { "adytum.exe" } else { "adytum" };
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|dir| dir.join(exe))
+        .find(|p| p.is_file())
+        .and_then(|p| p.canonicalize().ok());
+    let fix = "Install this checkout with `sh scripts/install.sh`, and put its folder (~/.local/bin) first on PATH.";
+    let path = match (on_path, this) {
+        (None, _) => Finding::warn("on-path", "There is no adytum on PATH, so agents cannot run it by name.", fix),
+        (Some(found), Some(this)) if found == this => Finding::ok("on-path", format!("{} is this build.", found.display())),
+        (Some(found), _) => Finding::warn("on-path", format!("The adytum on PATH is {}, another build than this one.", found.display()), fix),
+    };
+    vec![built, path]
+}
+
 async fn doctor() -> Result<Done, Failure> {
-    let checks = adytum::doctor::checks(&adytum::doctor::gather().await);
+    let mut checks = build_findings();
+    checks.extend(adytum::doctor::checks(&adytum::doctor::gather().await));
     let failed = adytum::doctor::has_failure(&checks);
     Ok(Done { json: json!({ "ok": !failed, "checks": checks }), text: adytum::doctor::render_human(&checks).trim_end().to_owned(), exit: i32::from(failed) })
 }
@@ -394,12 +426,29 @@ async fn forward(
 /// Prints where to connect and the password, then carries connections until
 /// interrupted. With `--json` the one object comes first, so a script can
 /// read it while the view runs.
-async fn view(ctx: &Context, name: &str, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
+async fn view(ctx: &Context, name: &str, open: bool, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
     let name = name.parse::<CellName>()?;
     let session = Session::open(ctx, err).await?;
     let view = adytum::lima::View::open(session.cells.driver_of(&name)?, name.clone()).await?;
-    let opened = json!({ "name": name, "url": view.url(), "address": view.address().to_string(), "secret": view.secret() });
-    let line = if json { opened.to_string() } else { format!("{name}: {} (password {}); Ctrl-C to close", view.url(), view.secret()) };
+    let line = if open {
+        if let Err(e) = view.show().await {
+            let _ = view.close().await;
+            return Err(e.into());
+        }
+        let opened = json!({ "name": name, "url": view.url(), "address": view.address().to_string(), "password": "on this machine's clipboard" });
+        if json {
+            opened.to_string()
+        } else {
+            format!("{name}: Screen Sharing is opening {}; the password is on this Mac's clipboard, paste it there. Ctrl-C to close", view.url())
+        }
+    } else {
+        let opened = json!({ "name": name, "url": view.url(), "address": view.address().to_string(), "secret": view.secret() });
+        if json {
+            opened.to_string()
+        } else {
+            format!("{name}: {} (password {}); Ctrl-C to close", view.url(), view.secret())
+        }
+    };
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
     until_interrupted().await;
@@ -452,15 +501,183 @@ async fn copy(ctx: &Context, err: &mut dyn Write, src: &str, dst: &str, owner: O
     }
     let owner = owner.map(str::parse::<GuestUser>).transpose()?;
     let session = Session::open(ctx, err).await?;
+    let lima = matches!(session.recorded(&name)?.kind, Kind::Lima(_));
     let driver = session.cells.driver_of(&name)?;
     if to_cell {
-        let path = guest_side(dst).map_or("", |(_, p)| p);
-        driver.copy_in(&name, &absolute(src)?, path, owner.as_ref()).await?;
-    } else {
-        let path = guest_side(src).map_or("", |(_, p)| p);
-        driver.copy_out(&name, path, &absolute(dst)?).await?;
+        let given = guest_side(dst).map_or("", |(_, p)| p);
+        let path = if given.is_empty() {
+            let file = Path::new(src)
+                .file_name()
+                .and_then(|f| f.to_str())
+                .ok_or_else(|| usage(format!("{src} has no file name to keep."), "Give the path in the cell after the colon."))?;
+            in_home(lima, &format!("Inbox/{file}"))?
+        } else {
+            in_home(lima, given)?
+        };
+        driver.copy_in(&name, &absolute(src)?, &path, owner.as_ref()).await?;
+        return Ok(session.done(json!({ "from": src, "to": format!("{name}:{path}") }), format!("copied {src} to {name}:{path}")));
     }
-    Ok(session.done(json!({ "from": src, "to": dst }), format!("copied {src} to {dst}")))
+    let path = in_home(lima, guest_side(src).map_or("", |(_, p)| p))?;
+    driver.copy_out(&name, &path, &absolute(dst)?).await?;
+    Ok(session.done(json!({ "from": format!("{name}:{path}"), "to": dst }), format!("copied {name}:{path} to {dst}")))
+}
+
+/// A path in a cell: absolute as given, or in a Lima cell under the cell's
+/// user's home, such as `Downloads/a.pdf`.
+fn in_home(lima: bool, path: &str) -> Result<String, Failure> {
+    if path.starts_with('/') {
+        return Ok(path.to_owned());
+    }
+    if !lima {
+        return Err(usage(format!("{path:?} is not an absolute path."), "Give the absolute path in the cell; paths under the home are for Lima cells."));
+    }
+    if path.is_empty() || path.split('/').any(|part| part == "..") {
+        return Err(usage(format!("{path:?} is not a path under the cell's home."), "Give a path such as Downloads/a.pdf, without .. in it."));
+    }
+    Ok(format!("{}/{path}", adytum::lima::CELL_HOME))
+}
+
+/// Starts `argv` in a Lima cell as a systemd unit of its own and returns,
+/// for a program that keeps running, such as a browser or a clipboard
+/// owner: a plain `exec` waits until every process holding its output ends.
+async fn detached(ctx: &Context, name: &str, argv: &[String], root: bool, err: &mut dyn Write) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    let session = Session::open(ctx, err).await?;
+    let Kind::Lima(options) = session.recorded(&name)?.kind else {
+        return Err(adytum::Error::Unsupported { what: format!("--detach in {name}, which is not a Lima cell") }.into());
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let unit = format!("adytum-run-{:08x}", nanos ^ std::process::id().rotate_left(16));
+    let mut line: Vec<String> = ["systemd-run", "--collect", "--quiet", "--unit", &unit].iter().map(|s| (*s).to_owned()).collect();
+    if !root {
+        let home = format!("HOME={}", adytum::lima::CELL_HOME);
+        line.extend(["--uid", "cell", "--gid", "cell", "--working-directory", adytum::lima::CELL_HOME, "--setenv", &home].iter().map(|s| (*s).to_owned()));
+    }
+    if options.desktop {
+        line.extend(["--setenv".to_owned(), format!("DISPLAY={}", adytum::lima::DISPLAY)]);
+    }
+    line.push("--".to_owned());
+    line.extend(argv.iter().cloned());
+    let driver = session.cells.driver_of(&name)?;
+    let output = driver.exec(&name, &line, ExecOpts::root()).await?;
+    if !output.success() {
+        return Err(adytum::Error::Tool { what: "systemd-run".to_owned(), status: output.status, stderr: output.stderr_lossy().trim().to_owned() }.into());
+    }
+    Ok(session.done(
+        json!({ "name": name, "unit": unit }),
+        format!("started {unit} in {name}; `adytum exec --root {name} -- journalctl -u {unit}` shows its output, `systemctl stop {unit}` stops it"),
+    ))
+}
+
+/// What came on stdin, or `None` when stdin is a terminal.
+async fn read_input(ctx: &Context) -> Result<Option<Vec<u8>>, Failure> {
+    use tokio::io::AsyncReadExt;
+    let input = ctx.input.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(mut input) = input else { return Ok(None) };
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).await.map_err(|source| adytum::Error::Io { what: "read stdin", source })?;
+    Ok(Some(bytes))
+}
+
+pub(crate) async fn desktop_of(session: &Session, name: &CellName) -> Result<Desktop, Failure> {
+    Ok(Desktop::open(session.cells.driver_of(name)?, name.clone()).await?)
+}
+
+fn point(x: u32, y: u32) -> Result<Point, Failure> {
+    Ok(Point::new(x, y)?)
+}
+
+async fn screen(ctx: &Context, name: &str, action: ScreenAction, shared: bool, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    let session = Session::open(ctx, err).await?;
+    let desktop = desktop_of(&session, &name).await?;
+    let (value, text) = match action {
+        ScreenAction::Shot(file) => {
+            let png = desktop.shot().await?;
+            if file == "-" {
+                if json {
+                    return Err(usage("A screenshot to stdout is the PNG itself.", "Leave --json out, or give a file."));
+                }
+                let _ = out.write_all(&png);
+                return Ok(Done { json: json!({}), text: String::new(), exit: 0 });
+            }
+            let path = absolute(&file)?;
+            std::fs::write(&path, &png).map_err(|source| adytum::Error::Io { what: "write the screenshot", source })?;
+            (json!({ "path": path, "bytes": png.len() }), format!("saved {}", path.display()))
+        }
+        ScreenAction::Click { x, y, button, double } => {
+            let button: Button = button.parse()?;
+            desktop.click(point(x, y)?, button, if double { 2 } else { 1 }, shared).await?;
+            (json!({ "clicked": [x, y] }), format!("clicked {x},{y}"))
+        }
+        ScreenAction::Move { x, y } => {
+            desktop.move_to(point(x, y)?, shared).await?;
+            (json!({ "moved": [x, y] }), format!("moved to {x},{y}"))
+        }
+        ScreenAction::Drag { from, to } => {
+            desktop.drag(point(from.0, from.1)?, point(to.0, to.1)?, shared).await?;
+            (json!({ "dragged": [from, to] }), format!("dragged {},{} to {},{}", from.0, from.1, to.0, to.1))
+        }
+        ScreenAction::Scroll { x, y, direction, ticks } => {
+            let direction: Direction = direction.parse()?;
+            desktop.scroll(point(x, y)?, direction, ticks, shared).await?;
+            (json!({ "scrolled": ticks }), format!("scrolled {ticks}"))
+        }
+        ScreenAction::Key(chords) => {
+            desktop.key(&chords, shared).await?;
+            (json!({ "keys": chords }), format!("pressed {}", chords.join(" ")))
+        }
+        ScreenAction::Type => {
+            let bytes = read_input(ctx)
+                .await?
+                .ok_or_else(|| usage("`adytum screen type` types what comes on stdin.", "Pipe the text in: printf %s 'text' | adytum screen <name> type."))?;
+            let text = String::from_utf8(bytes).map_err(|_| usage("The text on stdin is not UTF-8.", "Give it UTF-8 text."))?;
+            desktop.type_text(&text, shared).await?;
+            (json!({ "typed": text.chars().count() }), format!("typed {} characters", text.chars().count()))
+        }
+        ScreenAction::Wait { timeout_s } => {
+            let settled = desktop.wait(std::time::Duration::from_secs(1), std::time::Duration::from_secs(u64::from(timeout_s))).await?;
+            (json!({ "settled": settled }), if settled { "the screen is still".to_owned() } else { format!("the screen was still changing after {timeout_s} s") })
+        }
+        ScreenAction::Status => {
+            let viewers = desktop.viewers().await?;
+            let text = if viewers == 0 { "no one is viewing the screen".to_owned() } else { format!("{viewers} viewer(s) connected: a person is using the screen") };
+            (json!({ "viewers": viewers }), text)
+        }
+        ScreenAction::Setup => {
+            desktop.setup().await?;
+            (json!({ "setup": true }), format!("{name} has its window manager, screen tools, Inbox and Downloads"))
+        }
+    };
+    Ok(session.done(value, text))
+}
+
+async fn clipboard(ctx: &Context, name: &str, action: ClipboardAction, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    let session = Session::open(ctx, err).await?;
+    let desktop = desktop_of(&session, &name).await?;
+    match action {
+        ClipboardAction::Set { pastes, seconds } => {
+            let text =
+                read_input(ctx).await?.ok_or_else(|| usage("`adytum clipboard set` reads the text from stdin.", "Pipe it in, such as pbpaste | adytum clipboard <name> set."))?;
+            let _ = writeln!(err, "adytum: the clipboard of {name} holds the text for {pastes} paste(s) or {seconds} s; paste it in the cell now.");
+            let _ = err.flush();
+            desktop.serve_clipboard(text, pastes, seconds).await?;
+            Ok(session.done(json!({ "name": name, "cleared": true }), "the clipboard is empty again".to_owned()))
+        }
+        ClipboardAction::Get => {
+            let text = desktop.clipboard().await?;
+            if json {
+                return Ok(session.done(json!({ "name": name, "text": String::from_utf8_lossy(&text) }), String::new()));
+            }
+            let _ = out.write_all(&text);
+            Ok(Done { json: json!({}), text: String::new(), exit: 0 })
+        }
+        ClipboardAction::Clear => {
+            desktop.clear_clipboard().await?;
+            Ok(session.done(json!({ "name": name, "cleared": true }), "cleared".to_owned()))
+        }
+    }
 }
 
 async fn list(ctx: &Context, err: &mut dyn Write) -> Result<Done, Failure> {

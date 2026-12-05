@@ -1,10 +1,11 @@
+pub mod desktop;
 mod guest;
 mod network;
 mod pins;
 mod template;
 mod view;
 
-pub use guest::{DISPLAY, VNC_PORT};
+pub use guest::{CELL_HOME, DISPLAY, DOWNLOADS, INBOX, VNC_PORT};
 pub use pins::{firecracker, gvisor, image, image_names, microsandbox, FirecrackerPins, GvisorPin, ReleasePin, DEFAULT_IMAGE};
 pub use view::{stream_argv, View, SECRET_LEN};
 

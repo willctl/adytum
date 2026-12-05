@@ -44,6 +44,53 @@ pub struct CreateArgs {
     pub ports: Vec<(u16, u16)>,
 }
 
+/// What `adytum screen <name> <action>` does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScreenAction {
+    /// A file path, or `-` for stdout.
+    Shot(String),
+    Click {
+        x: u32,
+        y: u32,
+        button: String,
+        double: bool,
+    },
+    Move {
+        x: u32,
+        y: u32,
+    },
+    Drag {
+        from: (u32, u32),
+        to: (u32, u32),
+    },
+    Scroll {
+        x: u32,
+        y: u32,
+        direction: String,
+        ticks: u8,
+    },
+    Key(Vec<String>),
+    /// The text comes on stdin.
+    Type,
+    Wait {
+        timeout_s: u32,
+    },
+    Status,
+    Setup,
+}
+
+/// What `adytum clipboard <name> <action>` does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClipboardAction {
+    /// The text comes on stdin.
+    Set {
+        pastes: u32,
+        seconds: u32,
+    },
+    Get,
+    Clear,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
@@ -54,8 +101,11 @@ pub enum Command {
     Rm(String),
     Clone { from: String, to: String, wall: Option<String>, ports: Vec<(u16, u16)> },
     Doctor,
-    Exec { name: String, argv: Vec<String>, root: bool },
-    View(String),
+    Exec { name: String, argv: Vec<String>, root: bool, detach: bool },
+    View { name: String, open: bool },
+    Screen { name: String, action: ScreenAction, shared: bool },
+    Clipboard { name: String, action: ClipboardAction },
+    Mcp(String),
     Cp { src: String, dst: String, owner: Option<String> },
     Ls,
 }
@@ -123,16 +173,43 @@ Usage:
   adytum clone <from> <to> [--wall wall_x] [--port host:guest]...
                                          (<from> must be stopped; the copy
                                           keeps its wall unless you give one)
-  adytum exec [--root] <name> -- <command> [args...]
+  adytum exec [--root] [--detach] <name> -- <command> [args...]
                                          (stdin that is not a terminal goes to
-                                          the command; exits with its code)
+                                          the command; exits with its code;
+                                          --detach starts it as a systemd unit
+                                          in a Lima cell and returns)
   adytum cp [--owner user] <source> <destination>
-                                         (one side is <name>:<absolute path>;
+                                         (one side is <name>:<path>; an absolute
+                                          path, or one under the cell's home in
+                                          a Lima cell, such as Downloads/a.pdf;
+                                          <file> <name>: puts it in ~/Inbox;
                                           --owner writes a copy into a cell
                                           as that guest user, such as root)
-  adytum view <name>                     (a desktop cell's screen on this machine's
+  adytum view <name> [--open]            (a desktop cell's screen on this machine's
                                           127.0.0.1 with a password for this view;
-                                          until Ctrl-C)
+                                          until Ctrl-C; --open opens Screen
+                                          Sharing and puts the password on this
+                                          Mac's clipboard instead of printing it)
+  adytum screen <name> shot <file.png|->
+  adytum screen <name> click X Y [--button left|middle|right] [--double]
+  adytum screen <name> move X Y
+  adytum screen <name> drag X1 Y1 X2 Y2
+  adytum screen <name> scroll X Y up|down|left|right [ticks]
+  adytum screen <name> key <chord>...     (xdotool names: ctrl+l, Return, Tab)
+  adytum screen <name> type              (types stdin, one key at a time)
+  adytum screen <name> wait [--timeout S] (until the screen stops changing)
+  adytum screen <name> status            (whether a person is viewing it)
+  adytum screen <name> setup             (adds the window manager and screen
+                                          tools to a desktop made before them)
+                                         (a desktop cell's 1280x800 screen; input
+                                          is refused while a person views it,
+                                          unless --shared)
+  adytum clipboard <name> set [--pastes N] [--seconds S]
+                                         (serves stdin for N pastes (3) or S
+                                          seconds (60), then empties it)
+  adytum clipboard <name> get|clear
+  adytum mcp <name>                      (an MCP server on stdin and stdout for
+                                          the desktop cell <name>)
   adytum ls                              (cells inside a cell are indented under it)
   adytum doctor                          (what is wrong with the setup; exit 1 on a failure)
   adytum --version
@@ -144,8 +221,9 @@ command's own code.
 Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
-const VALUE_FLAGS: [&str; 11] = ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime"];
-const SWITCHES: [&str; 8] = ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "firecracker", "root"];
+const VALUE_FLAGS: [&str; 15] = ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime", "button", "pastes", "seconds", "timeout"];
+const SWITCHES: [&str; 12] =
+    ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "firecracker", "root", "shared", "double", "open", "detach"];
 
 #[derive(Default)]
 struct Raw {
@@ -221,6 +299,79 @@ fn only_json(command: &str, raw: &Raw) -> Result<(), Usage> {
         return Err(Usage::new(format!("`adytum {command}` does not take that option."), "Run `adytum --help` to see which commands take which."));
     }
     Ok(())
+}
+
+fn coordinate(value: &str) -> Result<u32, Usage> {
+    value.parse().map_err(|_| Usage::new(format!("{value:?} is not a coordinate."), "Give X and Y as whole numbers on the 1280x800 screen, from its top left."))
+}
+
+fn screen(raw: &Raw) -> Result<Command, Usage> {
+    let shape = "Write adytum screen <name> <action> ...; `adytum --help` lists the actions.";
+    if raw.rest.is_some() {
+        return Err(Usage::new("`adytum screen` takes nothing after --.", shape));
+    }
+    let [name, action, args @ ..] = raw.positional.as_slice() else {
+        return Err(Usage::new("`adytum screen` needs a cell name and an action.", shape));
+    };
+    let shared = raw.switches.iter().any(|s| s == "shared");
+    let double = raw.switches.iter().any(|s| s == "double");
+    let allowed_switches: &[&str] = if action == "click" { &["shared", "double"] } else { &["shared"] };
+    let allowed_values: &[&str] = match action.as_str() {
+        "click" => &["button"],
+        "wait" => &["timeout"],
+        _ => &[],
+    };
+    if raw.switches.iter().any(|s| !allowed_switches.contains(&s.as_str())) || raw.values.iter().any(|(f, _)| !allowed_values.contains(&f.as_str())) {
+        return Err(Usage::new(format!("`adytum screen {action}` does not take that option."), shape));
+    }
+    let value = |flag: &str| raw.values.iter().find(|(f, _)| f == flag).map(|(_, v)| v.clone());
+    let wrong = |want: &str| Usage::new(format!("`adytum screen {action}` takes {want}."), shape);
+    let at = |pair: &[String]| -> Result<(u32, u32), Usage> { Ok((coordinate(&pair[0])?, coordinate(&pair[1])?)) };
+    let action = match (action.as_str(), args) {
+        ("shot", [file]) => ScreenAction::Shot(file.clone()),
+        ("shot", _) => return Err(wrong("a file to save the PNG in, or - for stdout")),
+        ("click", [x, y]) => ScreenAction::Click { x: coordinate(x)?, y: coordinate(y)?, button: value("button").unwrap_or_else(|| "left".to_owned()), double },
+        ("move", [x, y]) => ScreenAction::Move { x: coordinate(x)?, y: coordinate(y)? },
+        ("click" | "move", _) => return Err(wrong("X and Y")),
+        ("drag", [a, b, c, d]) => ScreenAction::Drag { from: at(&[a.clone(), b.clone()])?, to: at(&[c.clone(), d.clone()])? },
+        ("drag", _) => return Err(wrong("X1 Y1 X2 Y2")),
+        ("scroll", [x, y, direction, rest @ ..]) if rest.len() <= 1 => {
+            let ticks = match rest.first() {
+                Some(t) => t.parse().map_err(|_| Usage::new(format!("{t:?} is not a number of ticks."), "Give a whole number from 1 to 255."))?,
+                None => 5,
+            };
+            ScreenAction::Scroll { x: coordinate(x)?, y: coordinate(y)?, direction: direction.clone(), ticks }
+        }
+        ("scroll", _) => return Err(wrong("X Y up|down|left|right [ticks]")),
+        ("key", chords) if !chords.is_empty() => ScreenAction::Key(chords.to_vec()),
+        ("key", _) => return Err(wrong("one or more keys, such as ctrl+l Return")),
+        ("type", []) => ScreenAction::Type,
+        ("type", _) => return Err(wrong("its text on stdin, not as arguments, so it stays out of the process list")),
+        ("wait", []) => ScreenAction::Wait { timeout_s: value("timeout").map(|t| number("timeout", &t)).transpose()?.unwrap_or(10) },
+        ("status", []) => ScreenAction::Status,
+        ("setup", []) => ScreenAction::Setup,
+        ("wait" | "status" | "setup", _) => return Err(wrong("no arguments")),
+        (other, _) => return Err(Usage::new(format!("There is no screen action {other:?}."), "Use shot, click, move, drag, scroll, key, type, wait, status or setup.")),
+    };
+    Ok(Command::Screen { name: name.clone(), action, shared })
+}
+
+fn clipboard(raw: &Raw) -> Result<Command, Usage> {
+    let shape = "Write adytum clipboard <name> set|get|clear.";
+    let [name, action] = raw.positional.as_slice() else {
+        return Err(Usage::new("`adytum clipboard` needs a cell name and set, get or clear.", shape));
+    };
+    if !raw.switches.is_empty() || raw.rest.is_some() || (action != "set" && !raw.values.is_empty()) || raw.values.iter().any(|(f, _)| f != "pastes" && f != "seconds") {
+        return Err(Usage::new("`adytum clipboard` takes only --pastes and --seconds, with set.", shape));
+    }
+    let value = |flag: &str, default: u32| -> Result<u32, Usage> { raw.values.iter().find(|(f, _)| f == flag).map_or(Ok(default), |(_, v)| number(flag, v)) };
+    let action = match action.as_str() {
+        "set" => ClipboardAction::Set { pastes: value("pastes", 3)?, seconds: value("seconds", 60)? },
+        "get" => ClipboardAction::Get,
+        "clear" => ClipboardAction::Clear,
+        other => return Err(Usage::new(format!("There is no clipboard action {other:?}."), shape)),
+    };
+    Ok(Command::Clipboard { name: name.clone(), action })
 }
 
 pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
@@ -307,13 +458,14 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
             Command::Doctor
         }
         "exec" => {
-            if raw.switches.iter().any(|s| s != "root") || !raw.values.is_empty() {
-                return Err(Usage::new("`adytum exec` does not take that option.", "Write adytum exec [--root] <name> -- <command> [args...]."));
+            if raw.switches.iter().any(|s| s != "root" && s != "detach") || !raw.values.is_empty() {
+                return Err(Usage::new("`adytum exec` does not take that option.", "Write adytum exec [--root] [--detach] <name> -- <command> [args...]."));
             }
             let name = one_name("exec", &raw)?;
-            let root = !raw.switches.is_empty();
+            let root = raw.switches.iter().any(|s| s == "root");
+            let detach = raw.switches.iter().any(|s| s == "detach");
             match raw.rest {
-                Some(argv) if !argv.is_empty() => Command::Exec { name, argv, root },
+                Some(argv) if !argv.is_empty() => Command::Exec { name, argv, root, detach },
                 _ => return Err(Usage::new("`adytum exec` needs a command after --.", "Write adytum exec <name> -- <command> [args...].")),
             }
         }
@@ -329,8 +481,16 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
             }
         }
         "view" => {
-            only_json("view", &raw)?;
-            Command::View(one_name("view", &raw)?)
+            if raw.switches.iter().any(|s| s != "open") || !raw.values.is_empty() || raw.rest.is_some() {
+                return Err(Usage::new("`adytum view` takes only --open.", "Write adytum view <name> [--open]."));
+            }
+            Command::View { name: one_name("view", &raw)?, open: !raw.switches.is_empty() }
+        }
+        "screen" => screen(&raw)?,
+        "clipboard" => clipboard(&raw)?,
+        "mcp" => {
+            only_json("mcp", &raw)?;
+            Command::Mcp(one_name("mcp", &raw)?)
         }
         "ls" => {
             only_json("ls", &raw)?;
@@ -377,7 +537,7 @@ mod tests {
         let tokens: Vec<String> = ["exec", "adytum-a", "--json", "--", "echo", "--json", "$(x)", "a b"].iter().map(|s| (*s).to_owned()).collect();
         let parsed = parse(&tokens).unwrap();
         assert!(parsed.json);
-        assert_eq!(parsed.command, Command::Exec { name: "adytum-a".into(), argv: vec!["echo".into(), "--json".into(), "$(x)".into(), "a b".into()], root: false });
+        assert_eq!(parsed.command, Command::Exec { name: "adytum-a".into(), argv: vec!["echo".into(), "--json".into(), "$(x)".into(), "a b".into()], root: false, detach: false });
         // --json after the dashes belongs to the command, not to adytum.
         assert!(!wants_json(&["exec".into(), "a".into(), "--".into(), "--json".into()]));
     }
@@ -410,6 +570,22 @@ mod tests {
             "clone adytum-a adytum-b --cpus 2",
             "clone adytum-a adytum-b --disk 20",
             "doctor extra",
+            "screen adytum-a",
+            "screen adytum-a click 10",
+            "screen adytum-a click x 10",
+            "screen adytum-a type hello",
+            "screen adytum-a key",
+            "screen adytum-a shot",
+            "screen adytum-a dance",
+            "screen adytum-a move 1 2 --double",
+            "screen adytum-a status --timeout 3",
+            "clipboard adytum-a",
+            "clipboard adytum-a paste",
+            "clipboard adytum-a get --pastes 2",
+            "clipboard adytum-a set hunter2",
+            "view adytum-a --shared",
+            "exec --shared adytum-a -- true",
+            "mcp",
         ] {
             let err = p(bad).unwrap_err();
             assert!(!err.message.is_empty() && !err.fix.is_empty(), "{bad}");
@@ -422,6 +598,32 @@ mod tests {
         assert_eq!((from.as_str(), to.as_str(), wall.as_deref(), ports.as_slice()), ("adytum-a", "adytum-b", Some("wall_x"), &[(1, 2)][..]));
         assert_eq!(p("doctor --json").unwrap().command, Command::Doctor);
         assert_eq!(p("cp --owner root ./a adytum-a:/opt/a").unwrap().command, Command::Cp { src: "./a".into(), dst: "adytum-a:/opt/a".into(), owner: Some("root".into()) });
+    }
+
+    #[test]
+    fn screen_clipboard_view_and_mcp_read() {
+        let screen = |line: &str| match p(line).unwrap().command {
+            Command::Screen { name, action, shared } => (name, action, shared),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            screen("screen adytum-a click 10 20 --double --button right"),
+            ("adytum-a".into(), ScreenAction::Click { x: 10, y: 20, button: "right".into(), double: true }, false)
+        );
+        assert_eq!(screen("screen adytum-a key ctrl+l Return --shared").1, ScreenAction::Key(vec!["ctrl+l".into(), "Return".into()]));
+        assert!(screen("screen adytum-a type --shared").2);
+        assert_eq!(screen("screen adytum-a scroll 1 2 down").1, ScreenAction::Scroll { x: 1, y: 2, direction: "down".into(), ticks: 5 });
+        assert_eq!(screen("screen adytum-a drag 1 2 3 4").1, ScreenAction::Drag { from: (1, 2), to: (3, 4) });
+        assert_eq!(screen("screen adytum-a wait --timeout 3").1, ScreenAction::Wait { timeout_s: 3 });
+        assert_eq!(screen("screen adytum-a shot -").1, ScreenAction::Shot("-".into()));
+        assert_eq!(
+            p("clipboard adytum-a set --pastes 1").unwrap().command,
+            Command::Clipboard { name: "adytum-a".into(), action: ClipboardAction::Set { pastes: 1, seconds: 60 } }
+        );
+        assert_eq!(p("view adytum-a --open").unwrap().command, Command::View { name: "adytum-a".into(), open: true });
+        assert_eq!(p("mcp adytum-a").unwrap().command, Command::Mcp("adytum-a".into()));
+        let Command::Exec { detach, root, .. } = p("exec --detach adytum-a -- sleep 9").unwrap().command else { panic!("not exec") };
+        assert!(detach && !root);
     }
 
     #[test]

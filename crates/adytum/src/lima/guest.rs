@@ -135,6 +135,7 @@ pub(crate) fn boot_script(
     let _ = firecracker;
     if desktop {
         script.push_str(&DESKTOP.replace("@USER@", EXEC_USER).replace("@DISPLAY@", DISPLAY).replace("@VNC@", &VNC_PORT.to_string()).replace("@PASS@", VNC_PASSWORD));
+        script.push_str(&desktop_tools_script());
     }
     script.push_str("\n# The cell is ready only if every step above held.\ninstall -d -m 0755 /run/adytum\ntouch ");
     script.push_str(READY);
@@ -371,6 +372,54 @@ systemctl daemon-reload
 systemctl enable --now adytum-display.service >/dev/null 2>&1
 "#;
 
+/// A desktop's window manager, the programs `adytum screen` and `adytum
+/// clipboard` run, and the folders files come in and go out through. A
+/// cell made before these were part of the desktop gets them from
+/// `adytum screen <name> setup`, which runs this as root.
+pub(crate) fn desktop_tools_script() -> String {
+    DESKTOP_TOOLS.replace("@USER@", EXEC_USER).replace("@DISPLAY@", DISPLAY).replace("@HOME@", CELL_HOME)
+}
+
+/// The cell's user's home in a Lima cell.
+pub const CELL_HOME: &str = "/home/cell";
+/// Where `adytum cp <file> <name>:` puts a file, and where a person or an
+/// agent picks it from in a file dialog.
+pub const INBOX: &str = "/home/cell/Inbox";
+/// Where the cell's browser saves downloads, for `adytum cp <name>:Downloads/<file> .`.
+pub const DOWNLOADS: &str = "/home/cell/Downloads";
+
+const DESKTOP_TOOLS: &str = r#"
+# The desktop's tools: a window manager, so a click gives a window the
+# keyboard and a popup comes to the front, and the programs adytum screen
+# and adytum clipboard run. Then the folders files come in and go out through.
+marker=/usr/local/lib/adytum/desktop-tools-1
+if [ ! -e "$marker" ]; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -q
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends openbox xdotool scrot xclip
+  install -d -m 0755 /usr/local/lib/adytum
+  touch "$marker"
+fi
+cat > /etc/systemd/system/adytum-wm.service <<'UNIT'
+[Unit]
+Description=Adytum desktop, the window manager
+Requires=adytum-display.service
+After=adytum-display.service
+
+[Service]
+User=@USER@
+Group=@USER@
+Environment=DISPLAY=@DISPLAY@
+ExecStart=/usr/bin/openbox
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+install -d -o @USER@ -g @USER@ -m 0700 @HOME@/Inbox @HOME@/Downloads
+systemctl daemon-reload
+systemctl enable --now adytum-wm.service >/dev/null 2>&1
+"#;
+
 const GVISOR: &str = r#"
 # gVisor, so a container gets a kernel of its own.
 marker=/usr/local/lib/adytum/gvisor-@VERSION@
@@ -441,6 +490,17 @@ mod tests {
         assert!(!script.contains("enable --now adytum-vnc"), "the screen share starts only for a view");
         assert!(at(&script, "table inet adytum") < at(&script, "apt-get"), "the firewall comes first");
         assert!(!boot_script(None, false, false, None, None).contains("Xvfb"));
+    }
+
+    #[test]
+    fn a_desktop_has_a_window_manager_its_screen_tools_and_an_inbox_and_downloads() {
+        let script = boot_script(None, true, false, None, None);
+        assert!(script.contains("--no-install-recommends openbox xdotool scrot xclip"), "{script}");
+        assert!(script.contains("Environment=DISPLAY=:99\nExecStart=/usr/bin/openbox"), "{script}");
+        assert!(script.contains("install -d -o cell -g cell -m 0700 /home/cell/Inbox /home/cell/Downloads"), "{script}");
+        assert!(at(&script, "adytum-display.service >/dev/null") < at(&script, "enable --now adytum-wm.service"), "the display comes before its window manager");
+        assert!(at(&script, "adytum-wm.service >/dev/null") < at(&script, READY), "the cell is ready only with its tools");
+        assert!(!boot_script(None, false, false, None, None).contains("openbox"));
     }
 
     #[test]

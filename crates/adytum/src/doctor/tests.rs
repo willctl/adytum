@@ -157,6 +157,16 @@ fn a_ledger_to_set_up_again_fails_and_unsettled_operations_warn() {
 }
 
 #[test]
+fn a_ledger_a_newer_adytum_wrote_says_to_update_and_never_to_delete() {
+    let m = Machine { ledger: LedgerStatus::Newer("unknown field `shiny`".to_owned()), ..fine() };
+    let finding = get(&m, "ledger");
+    assert!(is_fail(&finding));
+    let fix = finding.fix().unwrap_or_default();
+    assert!(fix.contains("install.sh"), "{fix}");
+    assert!(!fix.contains("limactl delete") && !fix.contains("move adytum.sqlite"), "{fix}");
+}
+
+#[test]
 fn nested_virtualization_is_reported_for_m3_and_later_on_macos_15_and_later() {
     let can = |chip: &str, macos: &str| get(&Machine { chip: Some(chip.to_owned()), macos: Some(macos.to_owned()), ..fine() }, "nested-virtualization");
     for (chip, macos) in [("Apple M3", "15.0"), ("Apple M3 Max", "26.5.2"), ("Apple M4 Pro", "15.4"), ("Apple M10", "30")] {
