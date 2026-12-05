@@ -5,8 +5,14 @@ use crate::{CellName, Refusal};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// How to start over with a ledger this Adytum cannot read.
-pub(crate) const RESET: &str = "To start over, delete the cells it recorded with `LIMA_HOME=<Adytum's folder>/lima limactl delete --force <name>` for each adytum-* name `limactl list` shows there, move adytum.sqlite out of Adytum's folder, and run any adytum command: it makes a new ledger.";
+/// What to do with a ledger this Adytum cannot read. It never says to
+/// delete anything: the cells and their files are fine, and starting over
+/// is the owner's call ([docs/operating.md](https://github.com/willctl/adytum/blob/main/docs/operating.md)).
+pub(crate) const RESET: &str = "Leave the ledger and the cells as they are. Run the newest adytum (`adytum doctor` names this build), or the build that wrote the ledger. Starting over deletes every cell and what it holds, so only the owner decides it; docs/operating.md says how.";
+
+/// What to do when a newer Adytum wrote the ledger.
+pub(crate) const UPDATE: &str =
+    "Install the current adytum (`sh scripts/install.sh` in its repository) and run the command again. The ledger and the cells are fine: delete nothing.";
 
 /// Why Adytum did not do what it was asked. [`Error::code`] is stable for
 /// scripts; the message and [`Error::fix`] are sentences for a person.
@@ -50,6 +56,8 @@ pub enum Error {
     },
     /// The ledger was written by another schema, and is left as it is.
     SetUpAgain(String),
+    /// A newer Adytum wrote something in the ledger this one does not know.
+    LedgerNewer(String),
     Corrupt(String),
     Ledger(String),
 }
@@ -67,6 +75,7 @@ impl Error {
             Self::ProgramNotFound { .. } | Self::Spawn { .. } | Self::Child { .. } => "exec_failed",
             Self::Io { .. } => "io",
             Self::SetUpAgain(_) | Self::Corrupt(_) => "ledger_unreadable",
+            Self::LedgerNewer(_) => "ledger_newer",
             Self::Ledger(_) => "ledger_failed",
         }
     }
@@ -84,6 +93,7 @@ impl Error {
             Self::Child { .. } | Self::Ledger(_) => "Check the disk and the folder's permissions, then try again.",
             Self::Io { .. } => "Check that the path exists and can be read and written.",
             Self::SetUpAgain(_) | Self::Corrupt(_) => RESET,
+            Self::LedgerNewer(_) => UPDATE,
         }
     }
 }
@@ -112,6 +122,7 @@ impl fmt::Display for Error {
             Self::Child { what, source } | Self::Io { what, source } => write!(f, "Could not {what}: {source}."),
             Self::SetUpAgain(why) => f.write_str(why),
             Self::Corrupt(what) => write!(f, "The ledger holds a value it cannot read ({what})."),
+            Self::LedgerNewer(what) => write!(f, "A newer adytum wrote the ledger, and this one is older than it ({what})."),
             Self::Ledger(why) => write!(f, "The ledger failed: {why}."),
         }
     }

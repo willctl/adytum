@@ -55,8 +55,12 @@ pub const OLDEST_BWRAP: (u32, u32) = (0, 8);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerStatus {
     Missing,
-    Open { unsettled: usize },
+    Open {
+        unsettled: usize,
+    },
     SetUpAgain(String),
+    /// A newer Adytum wrote cells this one cannot read.
+    Newer(String),
     Unreadable(String),
 }
 
@@ -81,15 +85,15 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn ok(id: &'static str, message: impl Into<String>) -> Finding {
+    pub fn ok(id: &'static str, message: impl Into<String>) -> Finding {
         Finding { id, message: message.into(), verdict: Verdict::Ok }
     }
 
-    fn warn(id: &'static str, message: impl Into<String>, fix: impl Into<String>) -> Finding {
+    pub fn warn(id: &'static str, message: impl Into<String>, fix: impl Into<String>) -> Finding {
         Finding { id, message: message.into(), verdict: Verdict::Warn { fix: fix.into() } }
     }
 
-    fn fail(id: &'static str, message: impl Into<String>, fix: impl Into<String>) -> Finding {
+    pub fn fail(id: &'static str, message: impl Into<String>, fix: impl Into<String>) -> Finding {
         Finding { id, message: message.into(), verdict: Verdict::Fail { fix: fix.into() } }
     }
 
@@ -151,6 +155,7 @@ pub async fn gather() -> Machine {
         None => LedgerStatus::Missing,
         Some(Ok(unsettled)) => LedgerStatus::Open { unsettled },
         Some(Err(Error::SetUpAgain(why))) => LedgerStatus::SetUpAgain(why),
+        Some(Err(Error::LedgerNewer(why))) => LedgerStatus::Newer(why),
         Some(Err(e)) => LedgerStatus::Unreadable(e.to_string()),
     };
     let os = std::env::consts::OS;
@@ -439,6 +444,7 @@ fn ledger(status: &LedgerStatus) -> Vec<Finding> {
             ),
         ],
         LedgerStatus::SetUpAgain(why) => vec![Finding::fail("ledger", format!("The ledger cannot be used: {why}"), crate::error::RESET)],
+        LedgerStatus::Newer(why) => vec![Finding::fail("ledger", format!("A newer adytum wrote the ledger, so this build cannot read it ({why})."), crate::error::UPDATE)],
         LedgerStatus::Unreadable(why) => {
             vec![Finding::fail("ledger", format!("The ledger could not be opened: {why}"), "Check that Adytum's folder can be read and written and the disk is not full.")]
         }

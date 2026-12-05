@@ -15,7 +15,18 @@ use crate::{Cell, CellId, CellName, CellSpec, CellState, Driver, Drivers, Error,
 /// Opening a ledger makes one, so a missing file is `None`, not zero.
 #[cfg(feature = "doctor")]
 pub(crate) fn unsettled(home: &Path) -> Option<Result<usize, Error>> {
-    home.join(ledger::FILE).exists().then(|| Ledger::open(home).and_then(|l| l.open_ops()).map(|ops| ops.len()))
+    home.join(ledger::FILE).exists().then(|| {
+        let ledger = Ledger::open(home)?;
+        // Reading every cell finds a ledger a newer Adytum wrote.
+        ledger.cells()?;
+        let mut cut_short = 0;
+        for op in ledger.open_ops()? {
+            if !ledger.in_flight(op.id)? {
+                cut_short += 1;
+            }
+        }
+        Ok(cut_short)
+    })
 }
 
 /// Adytum's folder: `$ADYTUM_HOME` if set, else `~/.adytum`.
@@ -101,13 +112,16 @@ impl Cells {
     /// agree with what each host lists: this machine first, then each
     /// running cell that holds cells. The cells in a cell that is not
     /// running are left as they are recorded. Run it before other work: it
-    /// treats every open operation as interrupted.
+    /// treats every open operation as interrupted, unless another process
+    /// is still running it, and leaves the cells of those alone.
     pub async fn reconcile(&self) -> Result<Report, Error> {
         let mut report = Report::default();
         let recorded: BTreeSet<CellName> = self.list()?.into_iter().map(|c| c.spec.name).collect();
         for op in self.ledger.open_ops()?.into_iter().filter(|op| !recorded.contains(&op.name)) {
             // Its cell went with the cell it ran in.
-            self.ledger.settle(op.id, Outcome::Failed("its cell is gone".to_owned()))?;
+            if self.ledger.claim(op.id)? {
+                self.ledger.settle(op.id, Outcome::Failed("its cell is gone".to_owned()))?;
+            }
         }
         let mut hosts = VecDeque::from([None]);
         while let Some(host) = hosts.pop_front() {
@@ -127,8 +141,14 @@ impl Cells {
     async fn reconcile_host(&self, host: Option<&CellName>, report: &mut Report) -> Result<(), Error> {
         let here = |cells: &[Cell]| -> Vec<Cell> { cells.iter().filter(|c| c.spec.parent.as_ref() == host).cloned().collect() };
         let names: Vec<CellName> = here(&self.list()?).into_iter().map(|c| c.spec.name).collect();
+        // Cells another process is working on now, which this walk leaves as they are.
+        let mut busy = BTreeSet::new();
         for op in self.ledger.open_ops()?.into_iter().filter(|op| names.contains(&op.name)) {
-            self.finish(op, report).await?;
+            if self.ledger.claim(op.id)? {
+                self.finish(op, report).await?;
+            } else {
+                busy.insert(op.name);
+            }
         }
         let cells = self.list()?;
         let mut kinds: BTreeSet<KindName> = here(&cells).iter().map(|c| c.spec.kind.name()).collect();
@@ -147,7 +167,7 @@ impl Cells {
                 Err(e) => failed.push(Unlisted { host: host.cloned(), kind, error: e.to_string() }),
             }
         }
-        for cell in here(&cells).into_iter().filter(|c| !failed.iter().any(|u| u.kind == c.spec.kind.name())) {
+        for cell in here(&cells).into_iter().filter(|c| !failed.iter().any(|u| u.kind == c.spec.kind.name()) && !busy.contains(&c.spec.name)) {
             let name = &cell.spec.name;
             match listed.iter().find(|l| &l.name == name && l.id.is_none_or(|i| i == cell.id)) {
                 // The cells that ran in it went with it.

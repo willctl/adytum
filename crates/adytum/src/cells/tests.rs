@@ -563,9 +563,12 @@ async fn a_driver_inside_a_stopped_parent_cannot_be_reached() -> T {
 }
 
 #[test]
-fn a_ledger_this_adytum_cannot_read_says_how_to_start_over() {
-    let fix = Error::SetUpAgain("x".to_owned()).fix().to_owned();
-    assert!(fix.contains("limactl delete") && fix.contains("move adytum.sqlite"), "{fix}");
+fn a_ledger_this_adytum_cannot_read_never_says_to_delete_anything() {
+    for e in [Error::SetUpAgain("x".to_owned()), Error::Corrupt("x".to_owned()), Error::LedgerNewer("x".to_owned())] {
+        let fix = e.fix();
+        assert!(!fix.contains("limactl delete") && !fix.contains("move adytum.sqlite"), "{fix}");
+        assert!(fix.contains("adytum"), "{fix}");
+    }
 }
 
 #[tokio::test]
@@ -629,5 +632,48 @@ async fn a_cell_of_the_same_name_made_by_someone_else_is_not_ours() -> T {
     assert_eq!(report.removed, [name("adytum-test-c")?], "the recorded cell is gone");
     assert_eq!(report.unrecorded, [name("adytum-test-c")?], "and what has its name is not ours");
     assert!(driver.state(&name("adytum-test-c")?).is_some(), "left alone");
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_process_reconciling_leaves_an_operation_in_flight_alone() -> T {
+    let dir = scratch("inflight")?;
+    let cell = name("adytum-test-busy")?;
+    let driver = FakeDriver::new();
+    driver.add_cell(&cell, CellState::Running);
+    let runner = Ledger::open(&dir)?;
+    let (made, _) = runner.intend_create(&spec("adytum-test-busy")?, None)?;
+    runner.settle(made, Outcome::Done)?;
+    let start = runner.intend(OpKind::Start, &cell)?;
+    // Another adytum command runs while the start is still going.
+    let other = Cells::open(&dir, Arc::new(driver.clone()))?;
+    other.reconcile().await?;
+    assert_eq!(runner.open_ops()?.len(), 1, "the start is still the runner's");
+    runner.settle(start, Outcome::Done)?;
+    assert_eq!(other.get(&cell)?.state, CellState::Running);
+    // A process that dies with its operation open lets go of the lock.
+    let stop = runner.intend(OpKind::Stop, &cell)?;
+    drop(runner);
+    other.reconcile().await?;
+    assert!(other.ledger.open_ops()?.is_empty(), "operation {stop:?} was cut short and is settled");
+    Ok(())
+}
+
+#[test]
+fn a_cell_a_newer_adytum_wrote_is_ledger_newer_and_says_to_update() -> T {
+    let dir = scratch("newer")?;
+    let ledger = Ledger::open(&dir)?;
+    let (op, _) = ledger.intend_create(&spec("adytum-test-new")?, None)?;
+    ledger.settle(op, Outcome::Done)?;
+    {
+        let c = rusqlite::Connection::open(dir.join(super::ledger::FILE))?;
+        let json: String = c.query_row("SELECT spec_json FROM cells", [], |r| r.get(0))?;
+        let newer = json.replacen("\"desktop\":false", "\"desktop\":false,\"shiny\":true", 1);
+        assert_ne!(json, newer);
+        c.execute("UPDATE cells SET spec_json = ?1", [newer])?;
+    }
+    let err = ledger.cells().err().ok_or("a newer field was read")?;
+    assert_eq!(err.code(), "ledger_newer");
+    assert!(err.fix().contains("install.sh") && !err.fix().contains("delete the cells"), "{}", err.fix());
     Ok(())
 }
