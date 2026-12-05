@@ -29,6 +29,8 @@ pub enum RefusalCode {
     CloneHasCells,
     /// A bubblewrap cell has no network to fence, so it is always sealed.
     ProcessCellOpen,
+    /// A person is viewing the screen an agent tried to drive.
+    ScreenInUse,
 }
 
 impl RefusalCode {
@@ -56,6 +58,7 @@ impl RefusalCode {
             Self::CloneSourceMissing => "clone_source_missing",
             Self::CloneHasCells => "clone_has_cells",
             Self::ProcessCellOpen => "process_cell_open",
+            Self::ScreenInUse => "screen_in_use",
         }
     }
 }
@@ -112,6 +115,7 @@ mod tests {
             (RefusalCode::CloneSourceMissing, "clone_source_missing"),
             (RefusalCode::CloneHasCells, "clone_has_cells"),
             (RefusalCode::ProcessCellOpen, "process_cell_open"),
+            (RefusalCode::ScreenInUse, "screen_in_use"),
         ];
         for (code, text) in pairs {
             assert_eq!(code.as_str(), text);

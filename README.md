@@ -7,11 +7,11 @@ Adytum makes sealed cells on one machine. A cell is a Lima VM, a microsandbox mi
 You need Rust, and [Lima](https://lima-vm.io) 2.1.2 for VM cells. bubblewrap cells need [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or later on Linux, or a Lima cell made with `--bubblewrap`; microsandbox cells need [microsandbox](https://github.com/superradcompany/microsandbox) 0.8.4's `msb` on PATH (and KVM on Linux), or a Lima cell made with `--microsandbox --nested-virtualization`; Firecracker cells need a Lima cell made with `--firecracker --nested-virtualization`, which installs Firecracker itself. WSL cells need Windows with WSL 2 (`wsl --install --no-distribution`) on x86_64.
 
 ```text
-cargo install --path crates/adytum-cli
+sh scripts/install.sh
 adytum doctor
 ```
 
-`adytum doctor` says what is missing, each problem with its fix, which kinds of cell this machine can make, and whether this Mac can run VMs inside cells. Adytum keeps its ledger and its own Lima folder under `~/.adytum`, or under `ADYTUM_HOME`, so it never sees the VMs in Lima's default folder.
+`scripts/install.sh` builds with the Rust that `rust-toolchain.toml` pins, through rustup, whatever `cargo` comes first on PATH, and installs `adytum` in `~/.local/bin`. `adytum --version` names the commit it was built from. `adytum doctor` says which build it is and whether the `adytum` on PATH is the same one, what is missing, each problem with its fix, which kinds of cell this machine can make, and whether this Mac can run VMs inside cells. Adytum keeps its ledger and its own Lima folder under `~/.adytum`, or under `ADYTUM_HOME`, so it never sees the VMs in Lima's default folder.
 
 ## The command
 
@@ -19,7 +19,7 @@ adytum doctor
 adytum create adytum-web --sealed --wall wall_work --port 18080:80 --disk 20
 adytum start adytum-web
 adytum exec adytum-web -- uname -a
-adytum cp ./site adytum-web:/home/cell/site
+adytum cp ./site adytum-web:/home/cell/site      # or adytum-web:site, under the cell's home
 adytum cp adytum-web:/home/cell/out.log ./out.log
 adytum cp --owner root ./unit adytum-web:/etc/systemd/system/web.service
 adytum clone adytum-web adytum-web2      # the source must be stopped
@@ -83,9 +83,23 @@ A bubblewrap cell runs as uid 1000 in namespaces of its own, sees `/usr` and `/e
 
 `--nested-virtualization` on a Lima cell lets programs in it run VMs of their own, on a Mac with an M3 or later chip and macOS 15 or later.
 
-`--desktop` on a Lima cell gives its user a display at `DISPLAY=:99`. `adytum view <cell>` shows it: it prints a `vnc://127.0.0.1:<port>` address and a password for that view alone, carries each connection through the cell's stream, and stops the screen share on Ctrl-C. Nothing listens beyond the loopback of either machine. [The Firefox recipe](docs/recipes/firefox.md) uses a desktop cell, with Firefox driven by an MCP server inside the cell over `adytum exec`.
+`--desktop` on a Lima cell gives its user a 1280x800 display at `DISPLAY=:99`, a window manager, and two folders: `~/Inbox` for files coming in and `~/Downloads` for files going out. `adytum view <cell>` shows it: it prints a `vnc://127.0.0.1:<port>` address and a password for that view alone, carries each connection through the cell's stream, and stops the screen share on Ctrl-C. `--open` opens the Mac's Screen Sharing instead and puts the password on the Mac's clipboard to paste, so it is never printed; the clipboard gets back what it held when the view closes. Nothing listens beyond the loopback of either machine.
 
-`adytum exec --root` runs a command as root, for provisioning.
+```text
+adytum screen adytum-ff shot now.png         # the whole screen
+adytum screen adytum-ff click 640 400        # --double, --button right
+adytum screen adytum-ff key ctrl+l           # xdotool key names
+printf %s 'example.com' | adytum screen adytum-ff type
+adytum screen adytum-ff wait                 # until the screen stops changing
+pbpaste | adytum clipboard adytum-ff set     # 3 pastes or 60 s, then empty
+adytum cp ./report.pdf adytum-ff:            # lands in ~/Inbox
+adytum cp adytum-ff:Downloads/invoice.pdf .  # a path under the cell's home
+adytum mcp adytum-ff                         # the same, as an MCP server on stdio
+```
+
+While a person is connected through `adytum view`, `adytum screen` input is refused with `screen_in_use`, unless `--shared` says the two are working together; `adytum screen <cell> status` says whether someone is viewing. Typed text and clipboard text go in on stdin, never as arguments. A desktop cell made before the window manager and screen tools were part of the desktop gets them from `adytum screen <cell> setup`. [The Firefox recipe](docs/recipes/firefox.md) puts Firefox in a desktop cell, driven by Mozilla's MCP server or at the screen, and [operating a cell](docs/operating.md) says how a person and an agent share one.
+
+`adytum exec --root` runs a command as root, for provisioning. `adytum exec --detach` starts a command in a Lima cell as a systemd unit of its own and returns, for a program that keeps running, such as a browser: a plain `exec` waits until every process that holds its output has ended.
 
 `adytum exec` forwards its stdin to the command when stdin is not a terminal, and shows the command's output as it comes, so `tar -c -f - ./t | adytum exec adytum-web -- tar -x -f - -C /home/cell` unpacks in the cell without a file on the way.
 

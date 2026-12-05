@@ -13,7 +13,7 @@ use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::exec::Output;
+use crate::exec::{Command, Output, Runner, SystemRunner};
 use crate::lima::guest::{EXEC_USER, VNC_PASSWORD, VNC_PORT, VNC_UNIT};
 use crate::{CellName, Driver, Error, ExecOpts};
 
@@ -27,6 +27,8 @@ pub struct View {
     task: Option<JoinHandle<()>>,
     driver: Arc<dyn Driver>,
     name: CellName,
+    /// What this Mac's clipboard held before [`View::show`] put the password on it.
+    clipboard_before: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 impl fmt::Debug for View {
@@ -43,6 +45,13 @@ async fn root(driver: &dyn Driver, name: &CellName, what: &str, argv: &[&str], s
     let out = driver.exec(name, &strings(argv), ExecOpts { stdin, ..ExecOpts::root() }).await?;
     if out.success() {
         return Ok(out);
+    }
+    Err(Error::Tool { what: what.to_owned(), status: out.status, stderr: crate::exec::tail(&out.stderr_lossy()) })
+}
+
+fn checked(out: Output, what: &str) -> Result<(), Error> {
+    if out.success() {
+        return Ok(());
     }
     Err(Error::Tool { what: what.to_owned(), status: out.status, stderr: crate::exec::tail(&out.stderr_lossy()) })
 }
@@ -83,7 +92,7 @@ impl View {
             tokio::time::sleep(READY_GAP).await;
         }
         let task = tokio::spawn(accept_loop(listener, driver.clone(), name.clone()));
-        Ok(View { addr, secret, task: Some(task), driver, name })
+        Ok(View { addr, secret, task: Some(task), driver, name, clipboard_before: std::sync::Mutex::new(None) })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -99,8 +108,42 @@ impl View {
         &self.secret
     }
 
+    /// Opens the view in this Mac's Screen Sharing, with the password put on
+    /// this Mac's clipboard for the person to paste, so it never goes
+    /// through an argument, a file or the output. [`View::close`] puts back
+    /// what the clipboard held, if the password is still there.
+    pub async fn show(&self) -> Result<(), Error> {
+        if std::env::consts::OS != "macos" {
+            return Err(Error::Unsupported { what: format!("opening a viewer on {}; open {} in a VNC viewer", std::env::consts::OS, self.url()) });
+        }
+        let runner = SystemRunner::new();
+        let paste = Command::new("/usr/bin/pbpaste").pass_env(&["HOME", "LANG"]).deadline(Duration::from_secs(10));
+        let before = runner.run(&paste).await.ok().filter(Output::success).map(|out| out.stdout);
+        *self.clipboard_before.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = before;
+        let copy = Command::new("/usr/bin/pbcopy").pass_env(&["HOME", "LANG"]).stdin_bytes(self.secret.clone().into_bytes()).deadline(Duration::from_secs(10));
+        checked(runner.run(&copy).await?, "put the password on the clipboard")?;
+        let open = Command::new("/usr/bin/open").arg(self.url()).pass_env(&["HOME"]).deadline(Duration::from_secs(30));
+        checked(runner.run(&open).await?, "open Screen Sharing")?;
+        Ok(())
+    }
+
+    /// Puts back what this Mac's clipboard held, if the password is still there.
+    async fn forget_on_clipboard(&self) {
+        if std::env::consts::OS != "macos" {
+            return;
+        }
+        let runner = SystemRunner::new();
+        let paste = Command::new("/usr/bin/pbpaste").pass_env(&["HOME", "LANG"]).deadline(Duration::from_secs(10));
+        if runner.run(&paste).await.is_ok_and(|out| out.stdout == self.secret.as_bytes()) {
+            let before = self.clipboard_before.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().unwrap_or_default();
+            let restore = Command::new("/usr/bin/pbcopy").pass_env(&["HOME", "LANG"]).stdin_bytes(before).deadline(Duration::from_secs(10));
+            let _ = runner.run(&restore).await;
+        }
+    }
+
     /// Stops listening and stops the screen share; the password goes with it.
     pub async fn close(mut self) -> Result<(), Error> {
+        self.forget_on_clipboard().await;
         if let Some(task) = self.task.take() {
             task.abort();
             let _ = task.await;
