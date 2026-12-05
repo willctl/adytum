@@ -22,6 +22,7 @@ The owner's own guide is `docs/operating.md` in the Adytum repository; this is t
 
 - Site allows automation: `CELL=<cell> WALL=<wall> MODE=automation sh docs/recipes/firefox.sh`, then Mozilla's MCP server over `adytum exec` (see `docs/recipes/firefox.md`).
 - Site refuses it (Meta, Google sign-ins and the like): `MODE=plain`, then drive the screen. Hiding automation from a site is allowed when the work needs it.
+- A plain Firefox's first start shows Mozilla's terms of use: never click Continue yourself, hand over to the owner.
 
 ## Driving the screen
 

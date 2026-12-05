@@ -28,7 +28,7 @@ Never delete, recreate or clone a signed-in cell to get past an error. Its sign-
 - `MODE=automation` for sites that allow an automated browser. Drive it with Mozilla's MCP server over `adytum exec`; see [the Firefox recipe](recipes/firefox.md).
 - `MODE=plain` for sites that refuse one, such as some sign-ins. Drive it at the screen with `adytum mcp` or `adytum screen`.
 
-Run the recipe again with the other mode to switch: the profile carries over.
+Run the recipe again with the other mode to switch: the profile carries over. On its first start a plain Firefox shows Mozilla's terms of use; accepting them is the owner's, so hand the screen over for it.
 
 ## Drive the screen
 

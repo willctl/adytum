@@ -35,6 +35,8 @@ adytum exec adytum-ff -- firefox-devtools-mcp --connect-existing --marionette-po
 
 In plain mode, the client starts `adytum mcp adytum-ff`, which drives the screen: screenshots, clicks, keys, typing, the clipboard and files. [Operating a cell](../operating.md) says how an agent works with it.
 
+A plain Firefox shows Mozilla's terms of use and privacy notice on its first start; an automated one skips them. Accepting them is the owner's: hand the screen over with `adytum view adytum-ff --open` and let them click Continue. The recipe does not set Firefox's `SkipTermsOfUse` policy, since setting it accepts the terms for everyone who uses that browser.
+
 ## Seeing it
 
 `adytum view adytum-ff --open` opens the screen in the Mac's Screen Sharing and puts the view's password on the Mac's clipboard to paste. Without `--open` it prints a `vnc://127.0.0.1:<port>` address and the password, for any VNC viewer. The screen share starts for the view and stops when it is closed, and its password goes with it.

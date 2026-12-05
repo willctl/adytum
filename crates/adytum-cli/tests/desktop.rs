@@ -190,8 +190,10 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Plain Firefox driven at the screen: the form's field fills the top of
-/// the page, so a click in the middle of the screen lands in it.
+/// Firefox driven at the screen, as plain mode is: the form's field fills
+/// the top of the page, so a click in the middle of the screen lands in it.
+/// It is the automation-mode Firefox, since a plain one first shows
+/// Mozilla's terms, which are the owner's to accept.
 fn screen(env: &Env, cell: &str, scratch: &Path) {
     let go = |url: &str| {
         env.ok(&["screen", cell, "key", "ctrl+l"]);
@@ -327,12 +329,17 @@ fn the_firefox_recipe_is_driven_by_mcp_over_the_cell_stream_and_the_desktop_is_v
         let _ = mcp.child.0.wait();
     });
 
-    step("plain Firefox at the screen, the clipboard, files and adytum mcp", || {
-        let out = env.command("sh").arg(&recipe).env("CELL", &cell).env("MODE", "plain").stdin(Stdio::null()).output().unwrap();
-        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    step("Firefox at the screen, the clipboard, files and adytum mcp", || {
         let scratch = env.home.join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         screen(&env, &cell, &scratch);
+    });
+    step("the recipe again in plain mode: no automation ports", || {
+        let out = env.command("sh").arg(&recipe).env("CELL", &cell).env("MODE", "plain").stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(env.ok(&["exec", "--root", &cell, "--", "systemctl", "is-active", "adytum-firefox"]).trim(), "active");
+        let listening = env.ok(&["exec", "--root", &cell, "--", "ss", "-H", "-ltn"]);
+        assert!(!listening.contains(":2828") && !listening.contains(":9222"), "{listening}");
     });
 
     env.ok(&["rm", &cell]);
