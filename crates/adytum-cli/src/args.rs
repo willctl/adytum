@@ -99,14 +99,48 @@ pub enum Command {
     Start(String),
     Stop(String),
     Rm(String),
-    Clone { from: String, to: String, wall: Option<String>, ports: Vec<(u16, u16)> },
+    Clone {
+        from: String,
+        to: String,
+        wall: Option<String>,
+        ports: Vec<(u16, u16)>,
+    },
     Doctor,
-    Exec { name: String, argv: Vec<String>, root: bool, detach: bool },
-    View { name: String, open: bool },
-    Screen { name: String, action: ScreenAction, shared: bool },
-    Clipboard { name: String, action: ClipboardAction },
+    Exec {
+        name: String,
+        argv: Vec<String>,
+        root: bool,
+        detach: bool,
+    },
+    View {
+        name: String,
+        open: bool,
+    },
+    Screen {
+        name: String,
+        action: ScreenAction,
+        shared: bool,
+    },
+    Clipboard {
+        name: String,
+        action: ClipboardAction,
+    },
+    /// `adytum browser <name> <action> [json]`: the action, its arguments as
+    /// JSON (from stdin when not given, so a typed value stays out of the
+    /// process list), and how long to wait for the browser.
+    Browser {
+        name: String,
+        action: String,
+        args: Option<String>,
+        shared: bool,
+        timeout_s: u32,
+    },
     Mcp(String),
-    Cp { src: String, dst: String, owner: Option<String> },
+    Cp {
+        src: String,
+        dst: String,
+        owner: Option<String>,
+    },
     Ls,
 }
 
@@ -208,6 +242,20 @@ Usage:
                                          (serves stdin for N pastes (3) or S
                                           seconds (60), then empties it)
   adytum clipboard <name> get|clear
+  adytum browser <name> setup            (installs the Adytum hand, the extension
+                                          that drives Firefox; it loads when
+                                          Firefox next starts)
+  adytum browser <name> <action> [json] [--timeout S] [--shared]
+                                         (asks the hand in the cell's Firefox,
+                                          which runs as a normal browser:
+                                          tabs, open, go, activate, close,
+                                          snapshot, text, wait, eval,
+                                          screenshot, fill, select, focus,
+                                          scroll, log; click, hover and type
+                                          act at the screen, as a person
+                                          would. The arguments are a JSON
+                                          object, such as '{\"ref\":\"e12\"}',
+                                          read from stdin when not given)
   adytum mcp <name>                      (an MCP server on stdin and stdout for
                                           the desktop cell <name>)
   adytum ls                              (cells inside a cell are indented under it)
@@ -374,6 +422,30 @@ fn clipboard(raw: &Raw) -> Result<Command, Usage> {
     Ok(Command::Clipboard { name: name.clone(), action })
 }
 
+/// The browser actions, with the screen's own three: click, hover and type.
+pub const BROWSER_ACTIONS: [&str; 19] =
+    ["setup", "tabs", "open", "go", "activate", "close", "snapshot", "text", "wait", "eval", "screenshot", "fill", "select", "focus", "scroll", "log", "click", "hover", "type"];
+
+fn browser(raw: &Raw) -> Result<Command, Usage> {
+    let shape = "Write adytum browser <name> <action> ['{json arguments}'] [--timeout S] [--shared]; `adytum --help` lists the actions.";
+    if raw.rest.is_some() || raw.switches.iter().any(|s| s != "shared") || raw.values.iter().any(|(f, _)| f != "timeout") {
+        return Err(Usage::new("`adytum browser` takes only --timeout and --shared.", shape));
+    }
+    let (name, action, args) = match raw.positional.as_slice() {
+        [name, action] => (name, action, None),
+        [name, action, args] => (name, action, Some(args.clone())),
+        _ => return Err(Usage::new("`adytum browser` needs a cell name, an action and, for some actions, its arguments as one JSON object.", shape)),
+    };
+    if !BROWSER_ACTIONS.contains(&action.as_str()) {
+        return Err(Usage::new(format!("There is no browser action {action:?}."), format!("Use one of {}.", BROWSER_ACTIONS.join(", "))));
+    }
+    if action == "setup" && args.is_some() {
+        return Err(Usage::new("`adytum browser setup` takes no arguments.", "Write adytum browser <name> setup."));
+    }
+    let timeout_s = raw.values.iter().find(|(f, _)| f == "timeout").map(|(_, v)| number("timeout", v)).transpose()?.unwrap_or(30);
+    Ok(Command::Browser { name: name.clone(), action: action.clone(), args, shared: raw.switches.iter().any(|s| s == "shared"), timeout_s })
+}
+
 pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
     let Some(first) = tokens.first() else {
         return Ok(Parsed { json: false, command: Command::Help });
@@ -488,6 +560,7 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
         }
         "screen" => screen(&raw)?,
         "clipboard" => clipboard(&raw)?,
+        "browser" => browser(&raw)?,
         "mcp" => {
             only_json("mcp", &raw)?;
             Command::Mcp(one_name("mcp", &raw)?)
@@ -586,6 +659,12 @@ mod tests {
             "view adytum-a --shared",
             "exec --shared adytum-a -- true",
             "mcp",
+            "browser adytum-a",
+            "browser adytum-a dance",
+            "browser adytum-a setup {}",
+            "browser adytum-a click {} {}",
+            "browser adytum-a tabs --double",
+            "browser adytum-a tabs -- x",
         ] {
             let err = p(bad).unwrap_err();
             assert!(!err.message.is_empty() && !err.fix.is_empty(), "{bad}");
@@ -622,6 +701,11 @@ mod tests {
         );
         assert_eq!(p("view adytum-a --open").unwrap().command, Command::View { name: "adytum-a".into(), open: true });
         assert_eq!(p("mcp adytum-a").unwrap().command, Command::Mcp("adytum-a".into()));
+        assert_eq!(
+            p("browser adytum-a click {\"ref\":\"e3\"} --shared --timeout 9").unwrap().command,
+            Command::Browser { name: "adytum-a".into(), action: "click".into(), args: Some("{\"ref\":\"e3\"}".into()), shared: true, timeout_s: 9 }
+        );
+        assert_eq!(p("browser adytum-a tabs").unwrap().command, Command::Browser { name: "adytum-a".into(), action: "tabs".into(), args: None, shared: false, timeout_s: 30 });
         let Command::Exec { detach, root, .. } = p("exec --detach adytum-a -- sleep 9").unwrap().command else { panic!("not exec") };
         assert!(detach && !root);
     }

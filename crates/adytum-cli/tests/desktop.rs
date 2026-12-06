@@ -1,5 +1,6 @@
-//! A desktop cell, its view, and the Firefox recipe driven by an MCP
-//! server in the cell, through the built binary. Skipped unless
+//! A desktop cell, its view, and the Firefox recipe: a normal Firefox,
+//! driven through the Adytum hand and at the screen, through the built
+//! binary. Skipped unless
 //! `ADYTUM_LIVE=1`:
 //!
 //! ```text
@@ -136,10 +137,6 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn start(env: &Env, cell: &str) -> Mcp {
-        Mcp::spawn(env, &["exec", cell, "--", "firefox-devtools-mcp", "--connect-existing", "--marionette-port", "2828", "--tools", "pages", "snapshot", "input", "screenshot"])
-    }
-
     fn spawn(env: &Env, args: &[&str]) -> Mcp {
         let mut child = env.command(BIN).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
         let input = child.stdin.take().unwrap();
@@ -190,10 +187,87 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Firefox driven at the screen, as plain mode is: the form's field fills
-/// the top of the page, so a click in the middle of the screen lands in it.
-/// It is the automation-mode Firefox, since a plain one first shows
-/// Mozilla's terms, which are the owner's to accept.
+/// Firefox runs as a normal browser: no Marionette, no remote debugging,
+/// nothing listening for it; the hand is force-installed by policy.
+fn normal(env: &Env, cell: &str) {
+    assert_eq!(env.ok(&["exec", "--root", cell, "--", "systemctl", "is-active", "adytum-firefox"]).trim(), "active");
+    let all = env.ok(&["exec", cell, "--", "ps", "-eo", "args="]);
+    let args: String = all.lines().filter(|l| l.contains("firefox") && !l.contains("-contentproc") && !l.contains("crashhelper")).collect::<Vec<_>>().join("\n");
+    assert!(args.contains("--profile /home/cell/firefox"), "no Firefox is running: {all}");
+    for flag in ["marionette", "remote-debugging", "remote-allow"] {
+        assert!(!args.to_lowercase().contains(flag), "Firefox runs with {flag}: {args}");
+    }
+    let listening = env.ok(&["exec", "--root", cell, "--", "ss", "-H", "-ltn"]);
+    for port in [":2828", ":9222", ":6000"] {
+        assert!(!listening.contains(port), "something listens on {port}: {listening}");
+    }
+    let policies: Value = serde_json::from_str(&env.ok(&["exec", cell, "--", "cat", "/etc/firefox/policies/policies.json"])).unwrap();
+    assert_eq!(policies["policies"]["ExtensionSettings"]["hand@adytum"]["installation_mode"], "force_installed", "{policies}");
+    assert_eq!(policies["policies"]["SkipTermsOfUse"], true, "{policies}");
+}
+
+/// `adytum browser <cell> <action> <json>`, its result.
+fn browser(env: &Env, cell: &str, action: &str, args: &Value) -> Value {
+    let out = env.ok(&["browser", cell, action, &args.to_string(), "--json"]);
+    let answer: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    answer["result"].clone()
+}
+
+/// The ref of the first snapshot line that holds `what`.
+fn ref_of(snapshot: &Value, what: &str) -> String {
+    let lines = snapshot["lines"].as_array().unwrap();
+    let line = lines.iter().filter_map(Value::as_str).find(|l| l.contains(what)).unwrap_or_else(|| panic!("no {what} in {lines:?}"));
+    line[1..line.find(']').unwrap()].to_owned()
+}
+
+/// The hand: tabs, a snapshot with refs, typing at the screen, fills and a
+/// list from inside the page, scripts in both worlds, a screenshot, and the
+/// owner's log, which never holds a typed value.
+fn hand(env: &Env, cell: &str, scratch: &Path) {
+    let opened = browser(env, cell, "open", &json!({ "url": "http://127.0.0.1:8000/" }));
+    assert_eq!(opened["title"], "Adytum test page", "{opened}");
+    assert!(browser(env, cell, "tabs", &json!({})).as_array().unwrap().iter().any(|t| t["url"] == "http://127.0.0.1:8000/"));
+    let snapshot = browser(env, cell, "snapshot", &json!({}));
+    assert!(snapshot["lines"].as_array().unwrap().iter().any(|l| l == "heading \"Behind the wall\""), "{snapshot}");
+
+    browser(env, cell, "open", &json!({ "url": "http://127.0.0.1:8000/hand.html" }));
+    let snapshot = browser(env, cell, "snapshot", &json!({}));
+    let field = ref_of(&snapshot, "textbox \"q\"");
+    let typed = browser(env, cell, "type", &json!({ "ref": field, "text": "typed-at-the-screen", "submit": true }));
+    assert_eq!(typed["typed"], 19, "{typed}");
+    wait_for("the text typed at the screen, at the page's server", || served(env, cell).contains("q=typed-at-the-screen"));
+
+    browser(env, cell, "open", &json!({ "url": "http://127.0.0.1:8000/hand.html" }));
+    let snapshot = browser(env, cell, "snapshot", &json!({}));
+    let (field, list, send) = (ref_of(&snapshot, "textbox \"q\""), ref_of(&snapshot, "combobox"), ref_of(&snapshot, "button \"Send\""));
+    // A value on stdin stays out of the process list.
+    env.feed(&["browser", cell, "fill"], json!({ "ref": field, "value": "filled-in-the-page" }).to_string().as_bytes());
+    browser(env, cell, "select", &json!({ "ref": list, "value": "Second" }));
+    browser(env, cell, "click", &json!({ "ref": send, "dom": true }));
+    wait_for("the filled form at the page's server", || served(env, cell).contains("q=filled-in-the-page&pick=b"));
+
+    browser(env, cell, "open", &json!({ "url": "http://127.0.0.1:8000/hand.html" }));
+    assert_eq!(browser(env, cell, "eval", &json!({ "code": "document.title" })), "Hand page");
+    assert_eq!(browser(env, cell, "eval", &json!({ "code": "typeof window.pageSecret" })), "undefined", "the extension's world is apart from the page's");
+    assert_eq!(browser(env, cell, "eval", &json!({ "code": "window.pageSecret", "world": "page" })), "set-by-the-page");
+    assert_eq!(browser(env, cell, "eval", &json!({ "code": "const a = 2; return a * 21;" })), 42);
+    let waited = browser(env, cell, "wait", &json!({ "text": "Hand page body", "timeout_seconds": 5 }));
+    assert_eq!(waited["met"], true, "{waited}");
+
+    let shot = scratch.join("tab.png");
+    browser(env, cell, "screenshot", &json!({ "file": shot.to_str().unwrap() }));
+    assert!(std::fs::read(&shot).unwrap().starts_with(b"\x89PNG"), "the tab's screenshot is a PNG");
+
+    let log = browser(env, cell, "log", &json!({})).to_string();
+    assert!(log.contains("fill") && log.contains("18 characters"), "{log}");
+    assert!(!log.contains("filled-in-the-page") && !log.contains("typed-at-the-screen"), "the log holds a typed value: {log}");
+
+    let (code, out, _) = env.adytum(&["browser", cell, "dance", "--json"]);
+    assert_eq!(code, 2, "{out}");
+}
+
+/// Firefox driven at the screen alone: the form's field fills the top of
+/// the page, so a click in the middle of the screen lands in it.
 fn screen(env: &Env, cell: &str, scratch: &Path) {
     let go = |url: &str| {
         env.ok(&["screen", cell, "key", "ctrl+l"]);
@@ -255,9 +329,19 @@ fn screen(env: &Env, cell: &str, scratch: &Path) {
     mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let tools = mcp.call("tools/list", json!({}));
     let names: Vec<&str> = tools["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    for tool in ["screenshot", "click", "type", "key", "clipboard_set", "put_file", "get_file", "list_downloads", "handoff"] {
+    for tool in ["screenshot", "click", "type", "key", "clipboard_set", "put_file", "get_file", "list_downloads", "handoff", "browser_snapshot", "browser_click", "browser_eval"] {
         assert!(names.contains(&tool), "{tool}: {names:?}");
     }
+    mcp.call("tools/call", json!({ "name": "browser_open", "arguments": { "url": "http://127.0.0.1:8000/hand.html" } }));
+    let snapshot = mcp.call("tools/call", json!({ "name": "browser_snapshot", "arguments": {} }));
+    let text = snapshot["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+    assert!(text.contains("button \"Send\""), "{snapshot}");
+    let send = text.lines().find(|l| l.contains("button \"Send\"")).unwrap();
+    let send = &send[1..send.find(']').unwrap()];
+    let clicked = mcp.call("tools/call", json!({ "name": "browser_click", "arguments": { "ref": send } }));
+    assert_eq!(clicked["content"][1]["type"], "image", "a click at the screen answers with a screenshot: {clicked}");
+    let shot = mcp.call("tools/call", json!({ "name": "browser_screenshot", "arguments": {} }));
+    assert_eq!(shot["content"][1]["type"], "image", "{shot}");
     let clicked = mcp.call("tools/call", json!({ "name": "click", "arguments": { "x": 640, "y": 400 } }));
     assert_eq!(clicked["content"][1]["type"], "image", "every action answers with a screenshot: {clicked}");
     let listed = mcp.call("tools/call", json!({ "name": "list_downloads", "arguments": {} }));
@@ -267,7 +351,7 @@ fn screen(env: &Env, cell: &str, scratch: &Path) {
 }
 
 #[test]
-fn the_firefox_recipe_is_driven_by_mcp_over_the_cell_stream_and_the_desktop_is_viewed() {
+fn the_firefox_recipe_runs_a_normal_browser_driven_by_the_hand_and_at_the_screen_and_the_desktop_is_viewed() {
     if std::env::var("ADYTUM_LIVE").as_deref() != Ok("1") {
         println!("skipped: set ADYTUM_LIVE=1 to run against real VMs");
         return;
@@ -278,10 +362,11 @@ fn the_firefox_recipe_is_driven_by_mcp_over_the_cell_stream_and_the_desktop_is_v
     println!("desktop: {cell}, ADYTUM_HOME {}", env.home.display());
 
     let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/recipes/firefox.sh");
-    step("the recipe (cell, Firefox, Node, the MCP server)", || {
+    step("the recipe (cell, Firefox Developer Edition, the hand)", || {
         let out = env.command("sh").arg(&recipe).env("CELL", &cell).stdin(Stdio::null()).output().unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     });
+    step("a normal browser", || normal(&env, &cell));
     step("view the desktop", || view(&env, &cell));
 
     // A page served inside the cell, on its loopback.
@@ -290,6 +375,10 @@ fn the_firefox_recipe_is_driven_by_mcp_over_the_cell_stream_and_the_desktop_is_v
     env.feed(&["exec", &cell, "--", "tee", "/home/cell/page/index.html"], page);
     let form = b"<!doctype html><html><body style=\"margin:0\"><form action=\"/got\"><input name=\"q\" style=\"width:100%;height:600px;font-size:40px\"></form></body></html>\n";
     env.feed(&["exec", &cell, "--", "tee", "/home/cell/page/form.html"], form);
+    let hand_page = b"<!doctype html><html><head><title>Hand page</title><script>window.pageSecret = 'set-by-the-page';</script></head><body><p>Hand page body</p>\
+<form action=\"/got\"><input name=\"q\"><select name=\"pick\"><option value=\"a\">First</option><option value=\"b\">Second</option></select>\
+<button>Send</button></form></body></html>\n";
+    env.feed(&["exec", &cell, "--", "tee", "/home/cell/page/hand.html"], hand_page);
     env.feed(&["exec", &cell, "--", "tee", "/home/cell/page/data.bin"], &(0u8..=255).collect::<Vec<u8>>());
     env.ok(&[
         "exec",
@@ -313,20 +402,10 @@ fn the_firefox_recipe_is_driven_by_mcp_over_the_cell_stream_and_the_desktop_is_v
         "/home/cell/page",
     ]);
 
-    step("MCP: navigate and snapshot", || {
-        let mut mcp = Mcp::start(&env, &cell);
-        let init = mcp.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "adytum-live-test", "version": "1" } }));
-        assert!(init["serverInfo"].is_object(), "{init}");
-        mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        let tools = mcp.call("tools/list", json!({}));
-        let names: Vec<&str> = tools["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert!(names.contains(&"navigate_page") && names.contains(&"take_snapshot"), "{names:?}");
-        assert!(!names.contains(&"evaluate_script"), "the script module was left out: {names:?}");
-        mcp.call("tools/call", json!({ "name": "navigate_page", "arguments": { "url": "http://127.0.0.1:8000/" } }));
-        let snapshot = mcp.call("tools/call", json!({ "name": "take_snapshot", "arguments": {} }));
-        assert!(snapshot.to_string().contains("Behind the wall"), "{snapshot}");
-        drop(mcp.input);
-        let _ = mcp.child.0.wait();
+    step("the hand", || {
+        let scratch = env.home.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        hand(&env, &cell, &scratch);
     });
 
     step("Firefox at the screen, the clipboard, files and adytum mcp", || {
@@ -334,12 +413,12 @@ fn the_firefox_recipe_is_driven_by_mcp_over_the_cell_stream_and_the_desktop_is_v
         std::fs::create_dir_all(&scratch).unwrap();
         screen(&env, &cell, &scratch);
     });
-    step("the recipe again in plain mode: no automation ports", || {
-        let out = env.command("sh").arg(&recipe).env("CELL", &cell).env("MODE", "plain").stdin(Stdio::null()).output().unwrap();
+    step("the recipe again: the same normal browser, the hand still answers", || {
+        let out = env.command("sh").arg(&recipe).env("CELL", &cell).stdin(Stdio::null()).output().unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert_eq!(env.ok(&["exec", "--root", &cell, "--", "systemctl", "is-active", "adytum-firefox"]).trim(), "active");
-        let listening = env.ok(&["exec", "--root", &cell, "--", "ss", "-H", "-ltn"]);
-        assert!(!listening.contains(":2828") && !listening.contains(":9222"), "{listening}");
+        normal(&env, &cell);
+        let out = env.command("sh").arg(&recipe).env("CELL", &cell).env("MODE", "automation").stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "an automation mode is refused");
     });
 
     env.ok(&["rm", &cell]);

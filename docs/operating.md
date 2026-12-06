@@ -1,6 +1,6 @@
 # Operating a cell
 
-How a person and an agent work in a desktop cell together: install, one cell per identity, the two browser modes, driving the screen, handing it over, secrets, files, and what to do when something fails. The [README](../README.md) lists the commands; [the design](design.md) says why they work as they do. [`skills/adytum/SKILL.md`](../skills/adytum/SKILL.md) is the same guidance as a Claude Code skill.
+How a person and an agent work in a desktop cell together: install, one cell per identity, the browser, driving the screen, handing it over, secrets, files, and what to do when something fails. The [README](../README.md) lists the commands; [the design](design.md) says why they work as they do. [`skills/adytum/SKILL.md`](../skills/adytum/SKILL.md) is the same guidance as a Claude Code skill.
 
 ## Install first
 
@@ -16,23 +16,27 @@ Run both before work, and after pulling a new Adytum. `install.sh` builds with t
 Each identity (an account, a person, a project) gets its own desktop cell behind its own wall, named for it:
 
 ```text
-CELL=adytum-shop-ff WALL=wall_shop MODE=plain sh docs/recipes/firefox.sh
+CELL=adytum-shop-ff WALL=wall_shop sh docs/recipes/firefox.sh
 ```
 
 A cell's profile keeps its sign-ins across `adytum stop` and `adytum start`. Stop a cell when the work is done.
 
 Never delete, recreate or clone a signed-in cell to get past an error. Its sign-ins are in its disk and are not coming back. Read the error's fix; if it does not say what to do, stop and ask the owner.
 
-## Pick the browser mode
+## The browser
 
-- `MODE=automation` for sites that allow an automated browser. Drive it with Mozilla's MCP server over `adytum exec`; see [the Firefox recipe](recipes/firefox.md).
-- `MODE=plain` for sites that refuse one, such as some sign-ins. Drive it at the screen with `adytum mcp` or `adytum screen`.
+Firefox in a cell always runs as a normal browser, with no remote control port. Agents drive it from outside it: through the Adytum hand, an extension the recipe force-installs, and at the screen. The owner sees the hand at work: its toolbar button shows SI while an agent acts, and its popup lists each action. [The Firefox recipe](recipes/firefox.md) says what it installs and how the hand reaches the browser.
 
-Run the recipe again with the other mode to switch: the profile carries over. On its first start a plain Firefox shows Mozilla's terms of use; accepting them is the owner's, so hand the screen over for it.
+1. `browser_snapshot` (or `adytum browser <cell> snapshot`) lists the page, each element with a ref such as `e12`.
+2. `browser_click`, `browser_hover` and `browser_type` act at that element's place on the screen, as a person would.
+3. `browser_fill` and `browser_select` set a field from inside the page; `browser_eval` runs JavaScript, in the extension's world by default or in the page's own.
+4. Take a new snapshot after the page changes: refs from an old one go stale.
+
+Use the screen tools (`click` at a point, `key`, `type`) for what is not in a page, such as Firefox's own dialogs.
 
 ## Drive the screen
 
-Add the cell's MCP server to the agent's client: the command is `adytum`, the arguments `mcp <cell>`. Every action answers with a screenshot. Without MCP, the same actions are `adytum screen <cell> ...`.
+Add the cell's MCP server to the agent's client: the command is `adytum`, the arguments `mcp <cell>`. Every screen action answers with a screenshot. Without MCP, the same actions are `adytum screen <cell> ...` and `adytum browser <cell> ...`.
 
 - Look before each step. Coordinates are pixels on the 1280x800 screenshot, from its top left.
 - Click a field before typing into it; the window manager gives the keyboard to what was clicked.

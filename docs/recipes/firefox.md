@@ -1,41 +1,49 @@
 # Firefox in a cell
 
-This recipe puts Firefox in a desktop cell, in one of two modes on one profile:
+This recipe puts Firefox in a desktop cell as a normal browser: no Marionette, no remote debugging port, nothing listening for a driver. Agents drive it from outside it in two ways, both of which the owner can watch:
 
-- **automation**: Firefox with Marionette, driven by Mozilla's MCP server, [`@mozilla/firefox-devtools-mcp`](https://www.npmjs.com/package/@mozilla/firefox-devtools-mcp), run inside the cell. Use it for sites that allow automation.
-- **plain**: Firefox with no automation ports, driven at the screen with `adytum screen` or `adytum mcp`. Use it for sites that refuse an automated browser, such as some sign-ins.
+- **The Adytum hand**, an extension force-installed in that Firefox. It lists tabs, opens pages, reads a page as a snapshot with a ref for each element, fills fields, chooses options, runs JavaScript in the page and takes screenshots of a tab. Its toolbar button shows SI while an agent acts, and its popup lists every action.
+- **The screen**, with `xdotool`: the hand says where an element is, and a click or typing lands there as a person's would. `adytum browser` clicks, hovers and types this way.
 
-Nothing listens on this machine: Firefox's automation ports are on the guest's loopback, and every tool talks over `adytum exec`. [`firefox.sh`](firefox.sh) runs every step below, and the live test `crates/adytum-cli/tests/desktop.rs` runs it.
+[`firefox.sh`](firefox.sh) runs every step below, and the live test `crates/adytum-cli/tests/desktop.rs` runs it.
 
 ```text
-CELL=adytum-ff WALL=wall_work MODE=automation sh docs/recipes/firefox.sh
-CELL=adytum-ff MODE=plain sh docs/recipes/firefox.sh
+CELL=adytum-ff WALL=wall_work sh docs/recipes/firefox.sh
 ```
 
-Run it again to switch modes. It makes and starts the cell only if it is not there or not running, installs only what is missing, and stops the Firefox that runs before starting the other, so the profile and its sign-ins carry over.
+Run it again on an existing cell: it makes and starts the cell only if it is not there or not running, installs only what is missing, updates the hand, and restarts Firefox on the same profile, so its sign-ins carry over. It refuses any `MODE` other than `plain`: there is no automation mode.
 
 ## The steps
 
 1. **A desktop cell** behind `WALL` (`wall_default` unless given). `adytum create adytum-ff --desktop` gives the cell's user a display at `DISPLAY=:99`, a window manager, and `~/Inbox` and `~/Downloads`. `adytum view adytum-ff` shows it on this machine; see the [README](../../README.md).
-2. **Firefox from Mozilla's APT repository.** The script fetches Mozilla's signing key, checks that its fingerprint is `35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3` as [Mozilla publishes it](https://support.mozilla.org/kb/install-firefox-linux), and stops if it is not. It then adds the repository with that key as its only signer, prefers its packages over Ubuntu's, and installs `firefox`.
-3. **Node.js** 24.22.3 from nodejs.org, checked against the sha256 nodejs.org publishes for it. The MCP server needs Node 20.19 or later, and Ubuntu 24.04 has 18.
-4. **The MCP server**, `@mozilla/firefox-devtools-mcp` 0.11.0, installed with npm, which checks each package against the registry's integrity hash.
+2. **Firefox Developer Edition from Mozilla's APT repository.** The script fetches Mozilla's signing key, checks that its fingerprint is `35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3` as [Mozilla publishes it](https://support.mozilla.org/kb/install-firefox-linux), and stops if it is not. It then adds the repository with that key as its only signer, prefers its packages over Ubuntu's, and installs `firefox-devedition`. Developer Edition is the release Firefox with one difference that matters here: it can load an extension Mozilla has not signed, such as the hand.
+3. **Firefox's `SkipTermsOfUse` policy**, merged into `/etc/firefox/policies/policies.json`. Running the recipe accepts Mozilla's terms of use for the cell's browser, so its first start goes straight to the browser.
+4. **The hand**, through `adytum browser <cell> setup`: its files in `/usr/local/lib/adytum/hand`, the extension packed with a version newer than the last, the native messaging manifest `/usr/lib/mozilla/native-messaging-hosts/adytum_browser.json`, the `ExtensionSettings` policy that force-installs it, and a default preference in Developer Edition's folder that turns off its check for Mozilla's signature.
 5. **The profile**, `/home/cell/firefox`, with a small `user.js` that turns off first-run screens and saves downloads to `~/Downloads` without asking.
-6. **Firefox**, as the cell's user on the desktop, in the systemd unit `adytum-firefox`. In automation mode it starts with `--marionette` and `--remote-debugging-port 9222`, both on the guest's loopback only; Adytum forwards no guest port. In plain mode it starts with neither.
+6. **Firefox**, as the cell's user on the desktop, in the systemd unit `adytum-firefox`, with no remote control flag. The recipe then waits until the hand answers.
+
+## How the hand works
+
+The extension's background page connects to its native host, `host.py`, which Firefox starts as the cell's user. The host serves a Unix socket in `~/.adytum-hand`, a folder only that user can open. `adytum browser` runs `host.py call` in the cell through `adytum exec`, which passes the request on stdin and prints the answer. Nothing listens on a port, in the cell or on this machine.
+
+A page sees nothing of the hand: its part in a page runs in the extension's own world, apart from the page's scripts, and adds no element, global or listener. JavaScript can run in either world: the extension's (the default), which sees the whole page and is safe from it, or the page's own, among its scripts, where a page's policy may forbid it. The hand never reads cookies, and a snapshot shows a password field only as filled or empty.
+
+The owner sees the work: the hand's toolbar button shows SI while an agent acts and for three seconds after, and its popup lists the last 300 actions, never a typed value or a script's text.
 
 ## Driving it
 
-In automation mode, the MCP server runs in the cell and attaches to that Firefox. An MCP client on this machine starts it as a stdio server:
-
 ```text
-adytum exec adytum-ff -- firefox-devtools-mcp --connect-existing --marionette-port 2828 --tools pages snapshot input screenshot
+adytum browser adytum-ff open '{"url":"https://example.com"}'
+adytum browser adytum-ff snapshot            # [e12] button "Sign in" ...
+adytum browser adytum-ff click '{"ref":"e12"}'
+printf '%s' '{"ref":"e3","text":"hello","submit":true}' | adytum browser adytum-ff type
+adytum browser adytum-ff eval '{"code":"document.title"}'
+adytum browser adytum-ff screenshot '{"file":"tab.png"}'
 ```
 
-`--tools` names the tool modules the client gets: pages, snapshots, input and screenshots. The `script` module, which runs JavaScript in the page, is left out. Add modules only when the work needs them. For a client's configuration, the command is `adytum` and the arguments are the rest of that line.
+The actions are `tabs`, `open`, `go`, `activate`, `close`, `snapshot`, `text`, `wait`, `eval`, `screenshot`, `fill`, `select`, `focus`, `scroll` and `log`, which the hand does, and `click`, `hover` and `type`, which act at the screen (`click` with `"dom": true` clicks from inside the page). Arguments are one JSON object, after the action or on stdin; a value that must stay out of the process list goes on stdin. Anything but a read is refused while the owner views the screen, unless `--shared`.
 
-In plain mode, the client starts `adytum mcp adytum-ff`, which drives the screen: screenshots, clicks, keys, typing, the clipboard and files. [Operating a cell](../operating.md) says how an agent works with it.
-
-A plain Firefox shows Mozilla's terms of use and privacy notice on its first start; an automated one skips them. Accepting them is the owner's: hand the screen over with `adytum view adytum-ff --open` and let them click Continue. The recipe does not set Firefox's `SkipTermsOfUse` policy, since setting it accepts the terms for everyone who uses that browser.
+An MCP client starts `adytum mcp adytum-ff`: the same actions are its `browser_*` tools, beside the screen, clipboard and file tools. [Operating a cell](../operating.md) says how an agent works with it.
 
 ## Seeing it
 
