@@ -89,6 +89,7 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
         Command::View { name, open } => view(ctx, &name, open, out, err, json).await,
         Command::Screen { name, action, shared } => screen(ctx, &name, action, shared, out, err, json).await,
         Command::Clipboard { name, action } => clipboard(ctx, &name, action, out, err, json).await,
+        Command::Browser { name, action, args, shared, timeout_s } => browser(ctx, &name, &action, args, shared, timeout_s, err).await,
         Command::Mcp(name) => crate::mcp::serve(ctx, &name, err).await,
         Command::Cp { src, dst, owner } => copy(ctx, err, &src, &dst, owner.as_deref()).await,
         Command::Ls => list(ctx, err).await,
@@ -650,6 +651,46 @@ async fn screen(ctx: &Context, name: &str, action: ScreenAction, shared: bool, o
         }
     };
     Ok(session.done(value, text))
+}
+
+/// Actions that need arguments: when the line gives none, they come on stdin.
+const BROWSER_NEEDS_ARGS: [&str; 10] = ["open", "go", "eval", "fill", "select", "focus", "click", "hover", "type", "wait"];
+
+async fn browser(ctx: &Context, name: &str, action: &str, args: Option<String>, shared: bool, timeout_s: u32, err: &mut dyn Write) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    let shape = "Give the arguments as one JSON object, such as '{\"ref\":\"e12\"}', after the action or on stdin.";
+    let text = match args {
+        Some(text) => Some(text),
+        None if BROWSER_NEEDS_ARGS.contains(&action) => {
+            let bytes = read_input(ctx).await?.ok_or_else(|| usage(format!("`adytum browser {action}` needs its arguments."), shape))?;
+            Some(String::from_utf8(bytes).map_err(|_| usage("The arguments on stdin are not UTF-8.", shape))?)
+        }
+        None => None,
+    };
+    let args: Value = match text.as_deref().map(str::trim) {
+        None | Some("") => json!({}),
+        Some(t) => serde_json::from_str(t).map_err(|e| usage(format!("The arguments are not JSON: {e}."), shape))?,
+    };
+    if !args.is_object() {
+        return Err(usage("The arguments must be a JSON object.", shape));
+    }
+    let session = Session::open(ctx, err).await?;
+    let desktop = desktop_of(&session, &name).await?;
+    if action == "setup" {
+        desktop.hand_setup().await?;
+        return Ok(session.done(json!({ "name": name, "setup": true }), format!("{name} has the Adytum hand; it loads when Firefox next starts")));
+    }
+    let mut result = desktop.browser(action, &args, std::time::Duration::from_secs(u64::from(timeout_s)), shared).await?;
+    if action == "screenshot" {
+        if let Some(file) = args["file"].as_str() {
+            let png = adytum::lima::desktop::hand::png_of(&result)?;
+            let path = absolute(file)?;
+            std::fs::write(&path, &png).map_err(|source| adytum::Error::Io { what: "write the screenshot", source })?;
+            result["png"] = json!(path);
+        }
+    }
+    let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+    Ok(session.done(json!({ "name": name, "action": action, "result": result }), text))
 }
 
 async fn clipboard(ctx: &Context, name: &str, action: ClipboardAction, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {

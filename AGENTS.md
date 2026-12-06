@@ -5,3 +5,4 @@
 - Checks are in [CONTRIBUTING.md](CONTRIBUTING.md). Live tests (`ADYTUM_LIVE=1`) make real VMs named `adytum-test-*`; never start, stop or delete another VM.
 - A new refusal gets its test first. No secret in an argument, a temporary file or a log.
 - Exit codes: 0 done, 1 refused or failed, 2 misuse; `adytum exec` passes the command's own code through. The `--json` error codes are a contract.
+- Browsers in cells run as normal browsers: never Marionette, WebDriver BiDi or a remote debugging port. Agents drive them from outside, through the Adytum hand and at the screen ([the Firefox recipe](docs/recipes/firefox.md)).

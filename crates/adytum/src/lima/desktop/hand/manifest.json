@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "Adytum hand",
+  "version": "0.0.0",
+  "description": "Lets the agents of this Adytum cell work in this browser. The toolbar button shows SI while one acts, and lists every action.",
+  "browser_specific_settings": { "gecko": { "id": "hand@adytum", "strict_min_version": "128.0" } },
+  "permissions": ["<all_urls>", "tabs", "scripting", "nativeMessaging"],
+  "background": { "scripts": ["background.js"], "persistent": true },
+  "browser_action": { "default_title": "Adytum", "default_popup": "popup.html" },
+  "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self'"
+}

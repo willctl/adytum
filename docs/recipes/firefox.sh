@@ -1,18 +1,19 @@
 #!/bin/sh
-# Firefox in a desktop cell, in one of two modes:
-#   MODE=automation  Marionette and the remote debugging port on the guest's
-#                    loopback, for the MCP server that runs in the cell
-#   MODE=plain       a plain Firefox, for sites that refuse automation;
-#                    driven with adytum screen or adytum mcp
-# Both use the same profile. Run it again to switch modes: it makes and
-# installs only what is missing.
-# Usage: CELL=adytum-ff [WALL=wall_x] [MODE=automation|plain] sh firefox.sh
+# Firefox in a desktop cell, as a normal browser: no Marionette, no remote
+# debugging port. Agents drive it through the Adytum hand, an extension the
+# owner sees at work, and click and type at the screen, with adytum browser,
+# adytum screen or adytum mcp.
+# Run it again on an existing cell: it makes and installs only what is
+# missing, and restarts Firefox on the same profile.
+# Usage: CELL=adytum-ff [WALL=wall_x] sh firefox.sh
 # docs/recipes/firefox.md says what each step is for.
 set -eu
 : "${CELL:?set CELL to a cell name, such as adytum-ff}"
 WALL="${WALL:-wall_default}"
-MODE="${MODE:-automation}"
-case "$MODE" in automation|plain) ;; *) echo "firefox.sh: MODE is automation or plain, not '$MODE'" >&2; exit 2 ;; esac
+case "${MODE:-plain}" in
+  plain) ;;
+  *) echo "firefox.sh: Firefox runs only as a normal browser now, driven with adytum browser, adytum screen or adytum mcp; drop MODE=${MODE}" >&2; exit 2 ;;
+esac
 x() { adytum exec "$@" </dev/null; }
 
 # A Lima cell with a desktop, made and started only if it is not already.
@@ -23,10 +24,12 @@ if [ -z "$state" ]; then
 fi
 [ "$state" = running ] || adytum start "$CELL" >/dev/null
 
-if ! x "$CELL" -- test -x /usr/local/bin/firefox-devtools-mcp 2>/dev/null; then
-# Firefox from Mozilla's APT repository, its signing key checked by fingerprint.
+# Firefox Developer Edition from Mozilla's APT repository, its signing key
+# checked by fingerprint. Developer Edition is Firefox with one difference
+# that matters here: it can load the hand, which Mozilla has not signed.
+if ! x "$CELL" -- test -x /usr/bin/firefox-devedition 2>/dev/null; then
 x --root "$CELL" -- env DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-x --root "$CELL" -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl gnupg xz-utils python3 >/dev/null
+x --root "$CELL" -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl gnupg >/dev/null
 x --root "$CELL" -- install -d -m 0755 /etc/apt/keyrings
 x --root "$CELL" -- curl -fsSL --proto =https -o /etc/apt/keyrings/packages.mozilla.org.asc https://packages.mozilla.org/apt/repo-signing-key.gpg
 fpr=$(x "$CELL" -- gpg --show-keys --with-colons /etc/apt/keyrings/packages.mozilla.org.asc | awk -F: '$1 == "fpr" { print $10 }')
@@ -36,18 +39,27 @@ printf 'Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: mozilla\nCom
 printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' |
   adytum exec --root "$CELL" -- tee /etc/apt/preferences.d/mozilla >/dev/null
 x --root "$CELL" -- env DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-x --root "$CELL" -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends firefox >/dev/null
-
-# Node.js from nodejs.org, checked against the sha256 nodejs.org publishes.
-x --root "$CELL" -- curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-arm64.tar.xz
-echo "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c  /tmp/node.tar.xz" | adytum exec --root "$CELL" -- sha256sum -c --quiet -
-x --root "$CELL" -- tar -x -J -f /tmp/node.tar.xz -C /usr/local --strip-components 1 --no-same-owner
-x --root "$CELL" -- rm /tmp/node.tar.xz
-
-# The MCP server, at a pinned version.
-x --root "$CELL" -- npm install -g --no-fund --no-audit --loglevel=error @mozilla/firefox-devtools-mcp@0.11.0 >/dev/null
-
+x --root "$CELL" -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends firefox-devedition >/dev/null
 fi
+
+# Firefox's SkipTermsOfUse policy: whoever runs this recipe accepts
+# Mozilla's terms of use for the cell's browser, so its first start goes
+# straight to the browser instead of a screen only a person could pass.
+x --root "$CELL" -- install -d -m 0755 /etc/firefox/policies
+x --root "$CELL" -- python3 -c '
+import json
+path = "/etc/firefox/policies/policies.json"
+try:
+    data = json.load(open(path))
+except (FileNotFoundError, ValueError):
+    data = {}
+data.setdefault("policies", {})["SkipTermsOfUse"] = True
+json.dump(data, open(path, "w"), indent=2)
+'
+
+# The Adytum hand: its extension, force-installed by policy, and the native
+# host it talks to. adytum browser setup says what it installs.
+adytum browser "$CELL" setup >/dev/null
 
 # A profile of the cell's user's own, with a few first-run screens off and
 # downloads saved to ~/Downloads without asking.
@@ -61,24 +73,18 @@ printf '%s\n' \
   'user_pref("browser.download.useDownloadDir", true);' |
   adytum exec "$CELL" -- tee /home/cell/firefox/user.js >/dev/null
 
-# One Firefox at a time on the profile: stop the one running, in either mode.
+# One Firefox at a time on the profile: stop the one running.
 x --root "$CELL" -- systemctl stop adytum-firefox >/dev/null 2>&1 || true
 x --root "$CELL" -- systemctl reset-failed adytum-firefox >/dev/null 2>&1 || true
-
-if [ "$MODE" = automation ]; then
-  # Marionette (127.0.0.1:2828) and the remote debugging port (127.0.0.1:9222)
-  # on the guest's loopback.
-  x --root "$CELL" -- systemd-run --collect --unit adytum-firefox --uid cell --gid cell \
-    --setenv DISPLAY=:99 --setenv HOME=/home/cell \
-    firefox --no-remote --profile /home/cell/firefox --marionette --remote-debugging-port 9222 >/dev/null
-  for _ in $(seq 1 60); do
-    x "$CELL" -- python3 -c "import socket; socket.create_connection(('127.0.0.1', 2828), 1)" 2>/dev/null && break
-    sleep 1
-  done
-else
-  x --root "$CELL" -- systemd-run --collect --unit adytum-firefox --uid cell --gid cell \
-    --setenv DISPLAY=:99 --setenv HOME=/home/cell \
-    firefox --no-remote --profile /home/cell/firefox >/dev/null
-  adytum screen "$CELL" wait --timeout 30 >/dev/null || true
-fi
-echo "firefox.sh: $CELL is ready ($MODE)"
+x --root "$CELL" -- systemd-run --collect --unit adytum-firefox --uid cell --gid cell \
+  --setenv DISPLAY=:99 --setenv HOME=/home/cell \
+  firefox-devedition --no-remote --profile /home/cell/firefox >/dev/null
+adytum screen "$CELL" wait --timeout 30 >/dev/null || true
+# The hand connects once Firefox has loaded it.
+i=0
+until adytum browser "$CELL" tabs >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -lt 30 ] || { echo "firefox.sh: Firefox started, but the hand did not answer within 60 s" >&2; exit 1; }
+  sleep 2
+done
+echo "firefox.sh: $CELL is ready"

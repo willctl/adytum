@@ -31,6 +31,8 @@ pub enum RefusalCode {
     ProcessCellOpen,
     /// A person is viewing the screen an agent tried to drive.
     ScreenInUse,
+    /// No Firefox with the Adytum hand is running in the desktop cell.
+    NoBrowser,
 }
 
 impl RefusalCode {
@@ -59,6 +61,7 @@ impl RefusalCode {
             Self::CloneHasCells => "clone_has_cells",
             Self::ProcessCellOpen => "process_cell_open",
             Self::ScreenInUse => "screen_in_use",
+            Self::NoBrowser => "no_browser",
         }
     }
 }
@@ -116,6 +119,7 @@ mod tests {
             (RefusalCode::CloneHasCells, "clone_has_cells"),
             (RefusalCode::ProcessCellOpen, "process_cell_open"),
             (RefusalCode::ScreenInUse, "screen_in_use"),
+            (RefusalCode::NoBrowser, "no_browser"),
         ];
         for (code, text) in pairs {
             assert_eq!(code.as_str(), text);

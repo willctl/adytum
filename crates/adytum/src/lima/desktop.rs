@@ -8,6 +8,8 @@
 //! through `adytum view`, input is refused unless the caller says the two
 //! are working together.
 
+pub mod hand;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -1,8 +1,8 @@
 //! `adytum mcp <name>`: an MCP server on stdin and stdout for one desktop
-//! cell, so an agent drives its screen, clipboard and files with the same
-//! rules as `adytum screen`, `adytum clipboard` and `adytum cp`. Every
-//! action answers with a screenshot taken after it, so the agent sees what
-//! it did without asking again. Nothing listens: the client starts this
+//! cell, so an agent drives its screen, clipboard, files and Firefox with the
+//! same rules as `adytum screen`, `adytum clipboard`, `adytum cp` and
+//! `adytum browser`. Every screen action answers with a screenshot taken
+//! after it, so the agent sees what it did without asking again. Nothing listens: the client starts this
 //! process and talks over its pipes.
 
 use std::io::Write;
@@ -28,9 +28,13 @@ const INSTRUCTIONS: &str = "This server drives one desktop cell's 1280x800 scree
 Every action returns a screenshot: look at it before the next action. \
 While the owner views the screen, input is refused; pass shared only when the owner asked you to work alongside them. \
 Never type a password, a code or a secret, and never put one on the clipboard: call handoff and let the owner do it. \
-Files go in with put_file (they land in ~/Inbox; in a file dialog press ctrl+l and type the path put_file gave) and come out of ~/Downloads with list_downloads and get_file.";
+Files go in with put_file (they land in ~/Inbox; in a file dialog press ctrl+l and type the path put_file gave) and come out of ~/Downloads with list_downloads and get_file. \
+Firefox in the cell runs as a normal browser; the browser_* tools reach it through the Adytum hand, an extension the owner sees at work (its toolbar button shows SI and its popup lists each action). \
+Start with browser_snapshot: it lists the page's elements with refs such as e12 (f3:e12 in a frame). browser_click, browser_hover and browser_type act at the screen as a person would; \
+browser_fill and browser_select set a field from inside the page; browser_eval runs JavaScript in the extension's world (sees the whole page, safe from it) or the page's own. \
+Take a new snapshot after the page changes: refs from an old one go stale.";
 
-fn tools() -> Value {
+fn tools() -> Vec<Value> {
     let shared = json!({ "type": "boolean", "description": "Drive while the owner views the screen, only when they asked you to work together." });
     let coord = |what: &str| json!({ "type": "integer", "minimum": 0, "description": what });
     let object = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false });
@@ -63,6 +67,53 @@ fn tools() -> Value {
         { "name": "handoff", "description": "Give the screen to the owner, for a sign-in, a password, a code or a choice that is theirs: opens the view on their Mac and waits until they close it. Tell them what to do first.",
           "inputSchema": object(json!({ "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 120 } }), &[]) }
     ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+    .into_iter()
+    .chain(browser_tools())
+    .collect()
+}
+
+fn browser_tools() -> Vec<Value> {
+    let object = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false });
+    let tab = json!({ "type": "integer", "description": "a tab id from browser_tabs; the front tab when left out" });
+    let element = json!({ "type": "string", "description": "a ref from the latest browser_snapshot, such as e12 or f3:e12" });
+    let shared = json!({ "type": "boolean", "description": "Act while the owner views the screen, only when they asked you to work together." });
+    let seconds = json!({ "type": "integer", "minimum": 1, "maximum": 300 });
+    let on = |mut props: Value| {
+        props["tab"] = tab.clone();
+        props["shared"] = shared.clone();
+        props
+    };
+    [
+        ("tabs", "Every open tab: id, url, title, whether it is loading and in front.", json!({}), &[][..]),
+        ("open", "Load a url in a tab, or in a new tab, and wait for it.", on(json!({ "url": { "type": "string" }, "new_tab": { "type": "boolean" }, "timeout_seconds": seconds })), &["url"][..]),
+        ("go", "Back, forward or reload, and wait for the page.", on(json!({ "go": { "type": "string", "enum": ["back", "forward", "reload"] }, "timeout_seconds": seconds })), &["go"][..]),
+        ("activate", "Bring a tab to the front.", on(json!({})), &[][..]),
+        ("close", "Close a tab.", on(json!({})), &[][..]),
+        ("snapshot", "The page as lines, each element that takes input with a ref: [e12] role \"name\" (state). Passwords show only filled or empty.",
+            json!({ "tab": tab, "max_lines": { "type": "integer", "minimum": 10, "maximum": 5000 } }), &[][..]),
+        ("text", "The page's visible text.", json!({ "tab": tab, "max_chars": { "type": "integer", "minimum": 100, "maximum": 500_000 } }), &[][..]),
+        ("wait", "Wait until a CSS selector or some text is on the page, or gone from it.",
+            json!({ "tab": tab, "selector": { "type": "string" }, "text": { "type": "string" }, "gone": { "type": "boolean" }, "timeout_seconds": seconds }), &[][..]),
+        ("click", "Click an element at its place on the screen, as a person would; dom: true clicks it from inside the page instead. Answers a screenshot.",
+            on(json!({ "ref": element, "button": { "type": "string", "enum": ["left", "middle", "right"] }, "count": { "type": "integer", "minimum": 1, "maximum": 3 }, "dom": { "type": "boolean" } })), &["ref"][..]),
+        ("hover", "Move the pointer onto an element. Answers a screenshot.", on(json!({ "ref": element })), &["ref"][..]),
+        ("type", "Click into a field and type, key by key, as a person would; submit presses Return after. Never a secret. Answers a screenshot.",
+            on(json!({ "ref": element, "text": { "type": "string" }, "submit": { "type": "boolean" } })), &["ref", "text"][..]),
+        ("fill", "Set a field's value from inside the page, firing input and change. Never a secret.", on(json!({ "ref": element, "value": { "type": "string" } })), &["ref", "value"][..]),
+        ("select", "Choose an option in a list by its value or its text.", on(json!({ "ref": element, "value": { "type": "string" } })), &["ref", "value"][..]),
+        ("focus", "Give an element the keyboard.", on(json!({ "ref": element })), &["ref"][..]),
+        ("scroll", "Scroll an element into view, or the page by dy pixels.", on(json!({ "ref": element, "dy": { "type": "integer" } })), &[][..]),
+        ("eval", "Run JavaScript as the body of an async function and answer its value as JSON. world extension (the default) sees the whole page and is safe from it; world page runs among the page's own scripts, where a page's policy may forbid it.",
+            on(json!({ "code": { "type": "string" }, "world": { "type": "string", "enum": ["extension", "page"] }, "frame": { "type": "integer" } })), &["code"][..]),
+        ("screenshot", "The tab as an image, brought to the front first.", on(json!({})), &[][..]),
+        ("log", "What the hand has done, newest last, as the owner sees it in its popup.", json!({}), &[][..]),
+    ]
+    .into_iter()
+    .map(|(action, description, props, required)| json!({ "name": format!("browser_{action}"), "description": description, "inputSchema": object(props, required) }))
+    .collect()
 }
 
 /// Standard base64 with padding, for the screenshots.
@@ -210,8 +261,36 @@ impl Server {
                 let text = if viewers == 0 { "No one is viewing the screen." } else { "The owner is viewing the screen: input is refused unless shared." };
                 Ok(json!({ "content": [{ "type": "text", "text": text }] }))
             }
+            browser if browser.starts_with("browser_") => self.browser(&browser["browser_".len()..], args).await,
             "handoff" => self.handoff(Duration::from_secs(60 * u64::from(a.number_or("timeout_minutes", 30)?))).await,
             other => Err(format!("There is no tool named {other}.")),
+        }
+    }
+
+    async fn browser(&self, action: &str, args: &Map<String, Value>) -> Result<Value, String> {
+        let shared = Call(args).flag("shared");
+        let mut args = Value::Object(args.clone());
+        if let Some(map) = args.as_object_mut() {
+            map.remove("shared");
+        }
+        let timeout = Duration::from_secs(args["timeout_seconds"].as_u64().unwrap_or(30).clamp(1, 300));
+        let result = self.desktop.browser(action, &args, timeout, shared).await.map_err(|e| said(&e))?;
+        match action {
+            "click" | "hover" | "type" => {
+                tokio::time::sleep(SETTLE).await;
+                Ok(self.shot(result.to_string()).await)
+            }
+            "screenshot" => {
+                let data = result["png"].as_str().and_then(|u| u.strip_prefix("data:image/png;base64,")).unwrap_or_default().to_owned();
+                let about = json!({ "tab": result["tab"], "url": result["url"], "title": result["title"] });
+                Ok(json!({ "content": [{ "type": "text", "text": about.to_string() }, { "type": "image", "data": data, "mimeType": "image/png" }] }))
+            }
+            "snapshot" => {
+                let head = format!("{} {}", result["url"].as_str().unwrap_or_default(), result["title"].as_str().unwrap_or_default());
+                let lines: Vec<&str> = result["lines"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                Ok(json!({ "content": [{ "type": "text", "text": format!("tab {} {head}\n{}", result["tab"], lines.join("\n")) }] }))
+            }
+            _ => Ok(json!({ "content": [{ "type": "text", "text": result.to_string() }] })),
         }
     }
 
