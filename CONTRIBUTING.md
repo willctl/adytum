@@ -30,6 +30,10 @@ The WSL live test runs on Windows with WSL 2, in PowerShell, and makes distros n
 $env:ADYTUM_LIVE=1; cargo test -p adytum-cli --test wsl -- --nocapture --test-threads=1
 ```
 
+## Versions
+
+`python3 scripts/outdated.py` lists what Adytum pins beside the newest release of each, and changes nothing. [docs/versions.md](docs/versions.md) says why a pin is behind and how to move one.
+
 ## Rules
 
 - Conventional Commits, with a body that says why.
