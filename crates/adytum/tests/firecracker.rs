@@ -189,6 +189,7 @@ async fn a_start_whose_agent_never_answers_stops_the_vm_and_says_why() {
     let runner = Arc::new(FakeRunner::new(|call: &Call| match call.argv[0].as_str() {
         "find" => ok(leaked(ours(ID))),
         "systemctl" if call.argv[1] == "is-active" => failed(3, ""),
+        "cat" => ok(&config(&spec(true))),
         "journalctl" => ok("Error: KVM is not there"),
         "python3" => failed(255, "adytum: the cell's agent cannot be reached"),
         _ => ok(""),

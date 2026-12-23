@@ -687,7 +687,7 @@ async fn screen(ctx: &Context, name: &str, action: ScreenAction, shared: bool, o
             (json!({ "typed": text.chars().count() }), format!("typed {} characters", text.chars().count()))
         }
         ScreenAction::Wait { timeout_s } => {
-            let settled = desktop.wait(std::time::Duration::from_secs(1), std::time::Duration::from_secs(u64::from(timeout_s))).await?;
+            let settled = desktop.wait(Duration::from_secs(1), Duration::from_secs(u64::from(timeout_s))).await?;
             (json!({ "settled": settled }), if settled { "the screen is still".to_owned() } else { format!("the screen was still changing after {timeout_s} s") })
         }
         ScreenAction::Status => {
@@ -730,7 +730,7 @@ async fn browser(ctx: &Context, name: &str, action: &str, args: Option<String>, 
         desktop.hand_setup().await?;
         return Ok(session.done(json!({ "name": name, "setup": true }), format!("{name} has the Adytum hand; it loads when Firefox next starts")));
     }
-    let mut result = desktop.browser(action, &args, std::time::Duration::from_secs(u64::from(timeout_s)), shared).await?;
+    let mut result = desktop.browser(action, &args, Duration::from_secs(u64::from(timeout_s)), shared).await?;
     if action == "screenshot" {
         if let Some(file) = args["file"].as_str() {
             let png = adytum::lima::desktop::hand::png_of(&result)?;
