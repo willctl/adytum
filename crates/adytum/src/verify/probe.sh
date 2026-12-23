@@ -1,8 +1,8 @@
 # Written by adytum. What `adytum verify` runs in a cell, with sh and nothing
 # written: `cell`, as the cell's own user, reads the kernel, the shell's
-# privileges and what its network reaches; `root`, as the cell's root, looks
-# for the host's files. Both look for container runtimes and for the names of
-# the variables of every process they may read. It prints one `<key> <value>` a
+# privileges and what its network reaches; `root` is the cell's root. Both look
+# for the host's files, for container runtimes and for the names of the
+# variables of every process they may read. It prints one `<key> <value>` a
 # line, and `done 1` last, so an answer cut short is seen as one. A variable's
 # value is never printed.
 LC_ALL=C
@@ -31,12 +31,26 @@ sockets() {
   done
 }
 
+# A mount point as it is named: the mount table writes a space, a tab, a line
+# break and a backslash as a backslash and three octal digits.
+plain() {
+  left=$1 made=
+  while :; do
+    case $left in
+    *\\*) made="$made${left%%\\*}\\0" left=${left#*\\} ;;
+    *) break ;;
+    esac
+  done
+  printf '%b' "$made$left"
+}
+
 # Whether a file made on the host is anywhere a mount could show it: its path,
 # and each ending of its path, under every mount point.
 seen() {
   looked=no
   while read -r _ at _; do
     looked=yes
+    case $at in *\\*) at=$(plain "$at") ;; esac
     rest=$1
     while :; do
       if [ -e "${at%/}/$rest" ]; then
@@ -54,9 +68,11 @@ limit() {
   if command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; else "$@"; fi
 }
 
-# Why a connection was not made, from what the program that tried said.
+# Why a connection was not made, from what the program that tried said. Its
+# own help, which speaks of timeouts, means it did not try.
 why() {
   case $1 in
+  *sage:* | *"nrecognized option"* | *"nvalid option"* | *"nknown option"*) echo "unknown failed" ;;
   *resolv* | *"bad address"* | *"not known"* | *"name resolution"* | *"No address"*) echo "closed unresolved" ;;
   *refused*) echo "closed refused" ;;
   *nreachable* | *"No route"* | *"not permitted"* | *"ermission denied"* | *"not supported"* | *"annot assign"*) echo "closed unreachable" ;;
@@ -66,8 +82,8 @@ why() {
 }
 
 # One target: `closed <why>` (no connection), `open` (a connection, and
-# nothing here can ask further), `silent` (a connection and no answer) or
-# `answered <HTTP status>`. Only `/` is asked for, with no credential and no
+# nothing here can ask further or tell what came back), `silent` (a connection
+# that ended or timed out with no answer) or `answered <HTTP status>`. Only `/` is asked for, with no credential and no
 # token path, and what comes back is thrown away.
 reach() {
   scheme=$1 host=$2 port=$3
@@ -77,7 +93,12 @@ reach() {
     ended=$?
     code=${said%% *} connected=${said#* }
     case $code in [1-9][0-9][0-9]) echo "answered $code"; return ;; esac
-    case $connected in *[1-9]*) echo "silent no-answer"; return ;; esac
+    case $connected in
+    *[1-9]*)
+      case $ended in 28 | 35 | 52 | 55 | 56) echo "silent no-answer" ;; *) echo "open" ;; esac
+      return
+      ;;
+    esac
     case $ended in
     6) echo "closed unresolved" ;;
     7) echo "closed no-connection" ;;
@@ -91,9 +112,9 @@ reach() {
       case $said in
       *"error: HTTP/"*) said=${said##*error: HTTP/}; said=${said#* }; echo "answered ${said%% *}" ;;
       *"response... "[1-9][0-9][0-9]*) said=${said##*response... }; echo "answered ${said%%[!0-9]*}" ;;
-      *"error from peer"*) echo "answered tls" ;;
-      *"not implemented"* | *"nrecognized"* | *"not an http"*) echo "open" ;;
-      *) echo "silent no-answer" ;;
+      *"error from peer"* | *ertificate*) echo "answered tls" ;;
+      *"timed out"* | *"error getting response"* | *"onnection reset"* | *"onnection closed"* | *"No data received"* | *"Unable to establish SSL"*) echo "silent no-answer" ;;
+      *) echo "open" ;;
       esac
     else
       # OpenBSD's says nothing when the cell has no route at all.
@@ -133,10 +154,13 @@ done </proc/net/dev
 sockets
 names /proc/[0-9]*/environ
 # <id> <scheme> <host> <port>, all at once: each line is one short write.
-while [ $# -ge 4 ]; do
+while [ $# -ge 4 ] && [ "$1" != -- ]; do
   (say "net-$1" "$(reach "$2" "$3" "$4")") &
   shift 4
 done
 wait
+# Then `--` and the host's files.
+[ "${1-}" = -- ] && shift
+for path in "$@"; do seen "$path"; done
 say done 1
 exit 0

@@ -374,8 +374,11 @@ pub(crate) async fn verify(cell: &Cell, driver: &dyn Driver, host: &Host, folder
     }
     let open = judge::reaches_internet(&cell.spec);
     let targets = TARGETS.iter().filter(|t| t.code == CheckCode::EgressMetadata || !open);
-    let as_cell = probe(driver, name, false, targets.flat_map(|t| [t.id, t.scheme, t.host, t.port]).map(str::to_owned).collect()).await;
-    let as_root = probe(driver, name, true, canaries.iter().map(|c| c.path.clone()).collect()).await;
+    let files: Vec<String> = canaries.iter().map(|c| c.path.clone()).collect();
+    let mut asked: Vec<String> = targets.flat_map(|t| [t.id, t.scheme, t.host, t.port]).chain(["--"]).map(str::to_owned).collect();
+    asked.extend(files.iter().cloned());
+    let as_cell = probe(driver, name, false, asked).await;
+    let as_root = probe(driver, name, true, files).await;
     let outside = driver.outside(name).await.map_err(|e| e.to_string());
     if !inner.is_empty() {
         let _ = runner.run(&Command::new("rm").args(["-f", "--"]).args(&inner).deadline(QUICK_DEADLINE)).await;

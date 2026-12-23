@@ -531,9 +531,11 @@ fn verify_answers(seccomp: u8) -> impl FnMut(&adytum::testing::Exec) -> adytum::
     move |e| match (e.argv[0].as_str(), e.root) {
         ("sh", true) => ok(&format!("env ADYTUM_VERIFY\n{}done 1\n", e.argv[5..].iter().map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat())),
         ("sh", false) => {
-            let nets = e.argv[5..].chunks(4).map(|t| format!("net-{} closed no-connection\n", t[0])).collect::<Vec<_>>().concat();
+            let split = e.argv.iter().position(|a| a == "--").unwrap_or(e.argv.len());
+            let files = e.argv[split..].iter().skip(1).map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat();
+            let nets = e.argv[5..split].chunks(4).map(|t| format!("net-{} closed no-connection\n", t[0])).collect::<Vec<_>>().concat();
             ok(&format!(
-                "sysname Linux\nrelease 6.8.0\nCapPrm 0000000000000000\nCapEff 0000000000000000\nNoNewPrivs 1\nSeccomp {seccomp}\nnetns net:[2]\ninterface lo\nenv ADYTUM_VERIFY\n{nets}done 1\n"
+                "sysname Linux\nrelease 6.8.0\nCapPrm 0000000000000000\nCapEff 0000000000000000\nNoNewPrivs 1\nSeccomp {seccomp}\nnetns net:[2]\ninterface lo\nenv ADYTUM_VERIFY\n{nets}{files}done 1\n"
             ))
         }
         ("readlink", _) => ok("net:[1]\n"),

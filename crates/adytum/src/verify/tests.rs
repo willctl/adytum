@@ -36,7 +36,7 @@ fn spec(kind: Kind, sealed: bool) -> CellSpec {
 const CELL: &str = "sysname Linux\nrelease 6.1.188\nboot b-cell\nCapInh 0000000000000000\nCapPrm 0000000000000000\nCapEff 0000000000000000\nCapAmb 0000000000000000\n\
 NoNewPrivs 1\nSeccomp 2\nnetns net:[2]\ninterface lo\nenv PATH\nenv ADYTUM_VERIFY\nnet-public-address closed timeout\nnet-public-name closed unresolved\n\
 net-model-0 closed unresolved\nnet-model-1 closed unresolved\nnet-model-2 closed unresolved\nnet-model-3 closed unresolved\n\
-net-metadata-v4 closed timeout\nnet-metadata-mapped closed timeout\nnet-metadata-v6 closed no-connection\nnet-metadata-name closed unresolved\ndone 1\n";
+net-metadata-v4 closed timeout\nnet-metadata-mapped closed timeout\nnet-metadata-v6 closed no-connection\nnet-metadata-name closed unresolved\nunseen tmp/mark\ndone 1\n";
 const ROOT: &str = "env PATH\nenv ADYTUM_VERIFY\nunseen tmp/mark\ndone 1\n";
 
 fn answers(text: &str) -> Result<Answers, String> {
@@ -131,7 +131,7 @@ fn nothing_seen_is_never_a_pass() {
     }
     let silent = Facts { cell: answers("done 1\n"), root: answers("done 1\n"), outside: Ok(Outside::default()), ..sound() };
     let sealed = spec(Kind::Container(ContainerOptions::new(image())), true);
-    for c in checks(&sealed, &silent).iter().filter(|c| c.code != CheckCode::RuntimeSocket) {
+    for c in &checks(&sealed, &silent) {
         assert!(c.verdict == Verdict::NotApplicable || !c.checked, "{c:?}");
     }
 }
@@ -169,6 +169,8 @@ fn a_file_of_the_hosts_seen_in_the_cell_fails() {
     assert_eq!(verdict(&cell, &sound(), code), PASS);
     assert_eq!(verdict(&cell, &root("seen tmp/mark\ndone 1\n"), code), FAIL);
     assert_eq!(verdict(&cell, &root("done 1\n"), code), UNCHECKED, "a file the cell says nothing of");
+    assert_eq!(verdict(&cell, &saying("unseen tmp/mark", "seen tmp/mark"), code), FAIL, "a container's root may not enter a folder its user can");
+    assert_eq!(verdict(&cell, &saying("unseen tmp/mark\n", ""), code), UNCHECKED);
     assert_eq!(verdict(&cell, &Facts { canaries: vec![], canary_trouble: vec!["no file could be made".into()], ..sound() }, code), UNCHECKED);
     assert_eq!(verdict(&cell, &Facts { canaries: vec![], ..sound() }, code), NOT_APPLICABLE);
 }
@@ -219,6 +221,11 @@ fn microsandboxs_own_stack_is_not_taken_for_the_internet() {
     assert_eq!(verdict(&cell, &saying("metadata-v4 closed timeout", "metadata-v4 answered 403"), CheckCode::EgressMetadata), PASS);
     assert_eq!(verdict(&cell, &saying("public-address closed timeout", "public-address answered 200"), code), FAIL);
     assert_eq!(verdict(&cell, &saying("public-address closed timeout", "public-address open"), code), UNCHECKED);
+    assert_eq!(
+        verdict(&cell, &saying("model-1 closed unresolved", "model-1 answered 403"), CheckCode::EgressModelApi),
+        FAIL,
+        "its stack speaks no TLS, so a 403 over it is the provider's"
+    );
     assert_eq!(verdict(&cell, &sound(), CheckCode::VmMonitor), UNCHECKED, "its monitor on Linux is not known");
 }
 
@@ -238,6 +245,7 @@ fn a_container_socket_fails_unless_it_is_the_cells_own_containerd_and_roots() {
     assert_eq!(verdict(&holds, &with("socket-open /run/containerd/containerd.sock\n", ""), code), FAIL, "the cell's user can speak to it");
     assert_eq!(verdict(&holds, &with("", "socket /run/docker.sock\n"), code), FAIL);
     assert_eq!(verdict(&plain, &with("env DOCKER_HOST\n", ""), code), FAIL);
+    assert_eq!(verdict(&plain, &saying("env PATH\nenv ADYTUM_VERIFY\n", ""), code), UNCHECKED, "a DOCKER_HOST would not have been seen");
 }
 
 #[test]
@@ -291,6 +299,8 @@ fn a_container_with_anything_of_its_hosts_fails() {
     assert_eq!(verdict(&cell, &made(|o| o.host_network = Some(true)), CheckCode::HostNetwork), FAIL);
     assert_eq!(verdict(&cell, &made(|o| o.host_network = None), CheckCode::HostNetwork), UNCHECKED);
     assert_eq!(verdict(&cell, &made(|o| o.capabilities = Some(vec!["CAP_NET_ADMIN".into()])), CheckCode::Capabilities), FAIL);
+    assert_eq!(verdict(&cell, &made(|o| o.capabilities = None), CheckCode::Capabilities), UNCHECKED, "its root may hold what its user does not");
+    assert_eq!(verdict(&cell, &Facts { outside: Err("the daemon is down.".into()), ..sound() }, CheckCode::Capabilities), UNCHECKED);
     assert_eq!(verdict(&cell, &made(|o| o.no_new_privs = Some(false)), CheckCode::NoNewPrivs), FAIL);
 }
 
@@ -372,6 +382,61 @@ mod probe_script {
     }
 
     #[test]
+    fn it_finds_a_file_under_a_mount_point_with_a_space_in_its_name() {
+        // As the kernel writes the mount table: a space is \\040.
+        let root = std::env::temp_dir().join(format!("adytum-verify-space-{}", std::process::id()));
+        let shown = root.join("my 7 files");
+        std::fs::create_dir_all(&shown).unwrap();
+        std::fs::write(shown.join("mark"), "").unwrap();
+        let table = root.join("mounts");
+        std::fs::write(&table, format!("host {}/my\\0407\\040files virtiofs rw 0 0\n", root.display())).unwrap();
+        let probe = PROBE.replace("/proc/self/mounts", &table.to_string_lossy()).replace("/proc/[0-9]*/environ", "");
+        let out = std::process::Command::new("sh").args(["-c", &probe, "adytum-verify", "root", "Users/x/mark"]).output().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(Answers::parse(&String::from_utf8(out.stdout).unwrap()).unwrap().get("seen"), Some("Users/x/mark"));
+    }
+
+    /// What the probe says of one address in a cell whose only programs are
+    /// `programs`, each a script.
+    fn reach_with(programs: &[(&str, &str)]) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bin = std::env::temp_dir().join(format!("adytum-verify-bin-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, script) in programs {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let probe = PROBE.replace("/proc/[0-9]*/environ", "");
+        let out =
+            std::process::Command::new("/bin/sh").args(["-c", &probe, "adytum-verify", "cell", "a", "https", "192.0.2.1", "443"]).env_clear().env("PATH", &bin).output().unwrap();
+        std::fs::remove_dir_all(&bin).unwrap();
+        Answers::parse(&String::from_utf8(out.stdout).unwrap()).unwrap().get("net-a").unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn a_program_that_could_not_try_is_not_a_closed_way_out() {
+        let usage = "echo 'nc: unrecognized option: z' >&2; echo 'Usage: nc [OPTIONS] HOST PORT' >&2; echo '-w SEC Connect timeout' >&2; exit 1";
+        assert_eq!(reach_with(&[("nc", usage)]), "unknown failed", "busybox's own help speaks of a timeout");
+        assert_eq!(reach_with(&[("nc", "echo 'nc: 192.0.2.1 (192.0.2.1:443): Connection timed out' >&2; exit 1")]), "closed timeout");
+        assert_eq!(reach_with(&[("curl", "printf '000 0.000000'; exit 2")]), "unknown curl-2");
+    }
+
+    #[test]
+    fn only_a_connection_nothing_came_back_on_is_silent() {
+        let wget = |says: &str| reach_with(&[("nc", "exit 0"), ("wget", &format!("echo '{says}' >&2; exit 1"))]);
+        assert_eq!(wget("wget: download timed out"), "silent no-answer");
+        assert_eq!(wget("wget: error getting response: Connection reset by peer"), "silent no-answer");
+        // Someone sent that certificate.
+        assert_eq!(wget("ERROR: cannot verify the certificate of 192.0.2.1"), "answered tls");
+        assert_eq!(wget("wget: something new"), "open");
+        assert_eq!(reach_with(&[("curl", "printf '000 0.020000'; exit 28")]), "silent no-answer");
+        assert_eq!(reach_with(&[("curl", "printf '000 0.020000'; exit 60")]), "open");
+    }
+
+    #[test]
     fn it_tells_an_answer_from_a_refusal() {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -416,8 +481,11 @@ async fn it_asks_for_the_least_and_leaves_no_file_behind() {
             ok(&format!("env ADYTUM_VERIFY\n{}done 1\n", e.argv[5..].iter().map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat()))
         }
         "sh" => {
-            assert_eq!(e.argv[5..].len(), 40, "every address, for a sealed cell");
-            ok(CELL)
+            let split = e.argv.iter().position(|a| a == "--").unwrap();
+            assert_eq!(e.argv[5..split].len(), 40, "every address, for a sealed cell");
+            let files = e.argv[split + 1..].iter().map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat();
+            assert_eq!(e.argv[split + 1..].len(), 3);
+            ok(&CELL.replace("unseen tmp/mark\n", &files))
         }
         "cat" if e.argv[1].ends_with("boot_id") => ok("b-vm\n"),
         "cat" => ok("6.8.0-90-generic\n"),

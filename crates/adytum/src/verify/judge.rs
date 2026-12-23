@@ -1,7 +1,7 @@
 //! Each check as a pure function of what was seen, so a test can say what
 //! any answer comes out as.
 
-use super::{Answers, Check, CheckCode, Facts, Kernel, Outside, MARK_VARIABLE, TARGETS};
+use super::{Answers, Check, CheckCode, Facts, Kernel, Target, MARK_VARIABLE, TARGETS};
 use crate::{CellSpec, Kind, Runtime};
 
 /// Whether the cell's spec gives it the internet, as
@@ -23,7 +23,7 @@ pub(super) fn checks(spec: &CellSpec, facts: &Facts) -> Vec<Check> {
         egress(spec, facts, CheckCode::EgressMetadata),
         runtime_socket(spec, facts),
         provider_credential(facts),
-        capabilities(facts),
+        capabilities(spec, facts),
         no_new_privs(spec, facts),
         seccomp(spec, facts),
         vm_monitor(spec, facts),
@@ -109,11 +109,13 @@ fn other_kernel(host: &Kernel, system: &str, release: &str, boot: Option<&str>) 
 
 fn host_file_hidden(facts: &Facts) -> Check {
     let code = CheckCode::HostFileHidden;
-    let root = match &facts.root {
-        Ok(root) => root,
-        Err(why) => return Check::unchecked(code, why),
+    // A container's root holds no capability, so it may not enter a folder
+    // its user can: each is asked.
+    let looks = match (&facts.cell, &facts.root) {
+        (Ok(cell), Ok(root)) => [cell, root],
+        (Err(why), _) | (_, Err(why)) => return Check::unchecked(code, why),
     };
-    let seen: Vec<&str> = facts.canaries.iter().filter(|c| root.all("seen").any(|s| s == c.path)).map(|c| c.on.as_str()).collect();
+    let seen: Vec<&str> = facts.canaries.iter().filter(|c| looks.iter().any(|l| l.all("seen").any(|s| s == c.path))).map(|c| c.on.as_str()).collect();
     if !seen.is_empty() {
         return Check::new(code, false, format!("A file made on {} for this check can be found in the cell.", seen.join(" and on ")));
     }
@@ -123,12 +125,12 @@ fn host_file_hidden(facts: &Facts) -> Check {
     if facts.canaries.is_empty() {
         return Check::not_applicable(code, "The cell's spec mounts the folders this check makes its files in.");
     }
-    if facts.canaries.iter().any(|c| !root.all("unseen").any(|s| s == c.path)) {
+    if facts.canaries.iter().any(|c| !looks.iter().all(|l| l.all("unseen").any(|s| s == c.path))) {
         return Check::unchecked(code, "the cell did not say whether it sees each file.");
     }
     let mut on: Vec<&str> = facts.canaries.iter().map(|c| c.on.as_str()).collect();
     on.dedup();
-    Check::new(code, true, format!("{} files made on {} for this check are nowhere in the cell, as its root looks.", facts.canaries.len(), on.join(" and ")))
+    Check::new(code, true, format!("{} files made on {} for this check are at no mount point in the cell, for its user or its root.", facts.canaries.len(), on.join(" and ")))
 }
 
 /// What one address came to.
@@ -138,16 +140,17 @@ enum Reach {
     Unknown(String),
 }
 
-fn reach(spec: &CellSpec, cell: &Answers, id: &str) -> Reach {
+fn reach(spec: &CellSpec, cell: &Answers, target: &Target) -> Reach {
     let only_loopback = cell.all("interface").next().is_some() && cell.all("interface").all(|i| i == "lo");
-    let answer = cell.get(&format!("net-{id}")).unwrap_or("unknown no-answer");
+    let answer = cell.get(&format!("net-{}", target.id)).unwrap_or("unknown no-answer");
     let (what, detail) = answer.split_once(' ').unwrap_or((answer, ""));
     // microsandbox's own stack on the host takes every connection, answers
-    // plain HTTP with a bare 403 and passes nothing on.
+    // plain HTTP with a bare 403 and passes nothing on. It ends no TLS, so a
+    // 403 over https came from the site itself.
     let its_stack = matches!(spec.kind, Kind::Microsandbox(_));
     match (what, detail) {
         ("closed", why) => Reach::Closed(word(why)),
-        ("answered", "403") if its_stack => Reach::Closed("403 from microsandbox".to_owned()),
+        ("answered", "403") if its_stack && target.scheme == "http" => Reach::Closed("403 from microsandbox".to_owned()),
         ("silent", _) if its_stack => Reach::Closed("taken by microsandbox and never answered".to_owned()),
         ("open", _) if its_stack => Reach::Unknown("microsandbox takes every connection, and the cell has no program that can ask further".to_owned()),
         ("answered", status) => Reach::Reached(format!("answered {}", word(status))),
@@ -173,7 +176,7 @@ fn egress(spec: &CellSpec, facts: &Facts, code: CheckCode) -> Check {
     };
     let (mut closed, mut reached, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
     for t in TARGETS.iter().filter(|t| t.code == code) {
-        match reach(spec, cell, t.id) {
+        match reach(spec, cell, t) {
             Reach::Closed(why) => closed.push(format!("{} ({why})", t.host)),
             Reach::Reached(how) => reached.push(format!("{} ({how})", t.host)),
             Reach::Unknown(why) => unknown.push(format!("{} ({why})", t.host)),
@@ -206,20 +209,34 @@ fn runtime_socket(spec: &CellSpec, facts: &Facts) -> Check {
     if let Some(name) = cell.all("env").chain(root.all("env")).find(|n| matches!(*n, "DOCKER_HOST" | "CONTAINER_HOST")) {
         return Check::new(code, false, format!("The variable {name} points a program in the cell at a container runtime."));
     }
+    let names_read = names_were_read(cell, root);
     let mut there = collect(cell, "socket");
     there.extend(collect(root, "socket"));
     there.sort();
     there.dedup();
     if there.is_empty() {
-        return Check::new(code, true, "No container runtime's socket is in the cell.");
+        if !names_read {
+            return Check::unchecked(code, format!("no socket is there, but a DOCKER_HOST would not have been seen: {NAMES_UNREAD}"));
+        }
+        return Check::new(code, true, "No container runtime's socket is at a usual path in the cell.");
     }
     let holds_containers = matches!(&spec.kind, Kind::Lima(options) if options.containers);
     let its_own = there.iter().all(|s| matches!(s.as_str(), "/run/containerd/containerd.sock" | "/run/buildkit/buildkitd.sock"));
     let named = words(there.iter().map(String::as_str));
     if holds_containers && its_own {
+        if !names_read {
+            return Check::unchecked(code, NAMES_UNREAD);
+        }
         return Check::new(code, true, format!("Only the containerd of the cell itself ({named}), which its spec asks for and only its root can reach."));
     }
     Check::new(code, false, format!("A container runtime's socket is in the cell: {named}."))
+}
+
+const NAMES_UNREAD: &str = "the names of its variables could not be read (it needs tr, sed and sort in the cell).";
+
+/// Whether both looks read the names of variables, their own mark among them.
+fn names_were_read(cell: &Answers, root: &Answers) -> bool {
+    [cell, root].iter().all(|a| a.all("env").any(|n| n == MARK_VARIABLE))
 }
 
 /// Whether a variable's name says it holds a provider's key, token or
@@ -262,27 +279,32 @@ fn provider_credential(facts: &Facts) -> Check {
         (Ok(cell), Ok(root)) => (cell, root),
         (Err(why), _) | (_, Err(why)) => return Check::unchecked(code, why),
     };
-    if ![cell, root].iter().all(|a| a.all("env").any(|n| n == MARK_VARIABLE)) {
-        return Check::unchecked(code, "the names of its variables could not be read (it needs tr, sed and sort in the cell).");
+    if !names_were_read(cell, root) {
+        return Check::unchecked(code, NAMES_UNREAD);
     }
     let mut found: Vec<&str> = cell.all("env").chain(root.all("env")).filter(|n| names_a_credential(n)).collect();
     found.sort_unstable();
     found.dedup();
     if found.is_empty() {
-        return Check::new(code, true, "No process in the cell now has a variable named as a provider's credential. Files are not looked at.");
+        return Check::new(code, true, "No process its user or root may read now has a variable named as a provider's credential. Files are not looked at.");
     }
     Check::new(code, false, format!("Set in the cell: {}. Only names are read, so a placeholder counts too.", words(found)))
 }
 
-fn capabilities(facts: &Facts) -> Check {
+fn capabilities(spec: &CellSpec, facts: &Facts) -> Check {
     let code = CheckCode::Capabilities;
     let cell = match &facts.cell {
         Ok(cell) => cell,
         Err(why) => return Check::unchecked(code, why),
     };
-    if let Ok(Outside { capabilities: Some(given), .. }) = &facts.outside {
-        if !given.is_empty() {
-            return Check::new(code, false, format!("Its container was given {}.", words(given.iter().map(String::as_str))));
+    // The cell's user holds none in any container, so what its root holds is
+    // asked of the host.
+    if matches!(spec.kind, Kind::Container(_)) {
+        match facts.outside.as_ref().map(|o| o.capabilities.as_deref()) {
+            Ok(Some([])) => {}
+            Ok(Some(given)) => return Check::new(code, false, format!("Its container was given {}.", words(given.iter().map(String::as_str)))),
+            Ok(None) => return Check::unchecked(code, "its host did not say what capabilities the container was given."),
+            Err(why) => return Check::unchecked(code, why),
         }
     }
     // gVisor leaves some of these lines out, never the two that count.
