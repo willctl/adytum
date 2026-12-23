@@ -64,6 +64,11 @@ pub struct ExecOpts {
     /// Values reach the guest as arguments of `env`, so keep secrets out.
     pub env: Vec<(String, String)>,
     pub stdin: Option<Vec<u8>>,
+    /// How long the caller waits: then this machine's end of the command is
+    /// killed. A Lima or WSL cell also ends the command inside, and a
+    /// bubblewrap or Firecracker command ends with its caller; a container
+    /// or a microsandbox cell may run on with it. Only stopping the cell
+    /// ends all a command started, which `adytum exec --timeout` does.
     pub deadline: Option<Duration>,
     /// Root instead of the cell's unprivileged user, for provisioning only.
     pub root: bool,

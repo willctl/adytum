@@ -160,6 +160,13 @@ impl Lima {
         Ok(self.guest_shell(name, full))
     }
 
+    /// As [`Lima::shell_command`], ended on both sides once `limit` is up.
+    fn shell_command_within(&self, name: &CellName, argv: &[String], opts: &ExecOpts, limit: Duration) -> Result<Command, Error> {
+        let inner = command_line(argv, &opts.env)?;
+        let full = guest::within(limit, if opts.root { inner } else { guest::as_user(guest::EXEC_USER, inner) });
+        Ok(self.guest_shell(name, full).deadline(limit))
+    }
+
     /// Lima reports a start as done even when the boot script failed, so a
     /// cell without its ready file is stopped again, with the log's end as
     /// the reason.
@@ -273,12 +280,12 @@ impl Driver for Lima {
     }
 
     async fn exec(&self, name: &CellName, argv: &[String], opts: ExecOpts) -> Result<Output, Error> {
-        let mut cmd = self.shell_command(name, argv, &opts.env, opts.root)?;
+        let mut cmd = match opts.deadline {
+            Some(limit) => self.shell_command_within(name, argv, &opts, limit)?,
+            None => self.shell_command(name, argv, &opts.env, opts.root)?,
+        };
         if let Some(bytes) = opts.stdin {
             cmd = cmd.stdin_bytes(bytes);
-        }
-        if let Some(deadline) = opts.deadline {
-            cmd = cmd.deadline(deadline);
         }
         let out = self.runner.run(&cmd).await?;
         // Only limactl's own words: a command in the cell may say "does not exist" too.

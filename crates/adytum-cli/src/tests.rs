@@ -524,3 +524,94 @@ async fn exec_runs_as_root_only_when_asked_and_desktop_is_for_lima() {
     assert_eq!(r.code, 2);
     assert_eq!(rig.go("exec --sealed adytum-test-a -- id").await.code, 2);
 }
+
+#[tokio::test]
+async fn a_command_past_its_limit_takes_its_cell_with_it() {
+    let rig = Rig::new("limit");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    let r = rig.go("exec --timeout 5 --json adytum-test-a -- id").await;
+    assert_eq!((r.code, r.json()["timed_out"].as_bool()), (0, Some(false)), "{}", r.out);
+    assert!(!rig.calls().contains(&"stop adytum-test-a".to_owned()), "a command that ends in time leaves the cell alone");
+
+    rig.driver.on_exec(|_| adytum::exec::Output { stdout: b"so far\n".to_vec(), timed_out: true, ..adytum::exec::Output::default() });
+    let r = rig.go("exec --timeout 5 adytum-test-a -- sleep 60").await;
+    assert_eq!((r.code, r.out.as_str()), (1, "so far\n"));
+    assert!(r.err.contains("past its limit of 5 s") && r.err.contains("adytum-test-a was stopped"), "{}", r.err);
+    assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(CellState::Stopped));
+}
+
+#[tokio::test]
+async fn a_cell_that_cannot_be_stopped_at_the_limit_is_an_error_that_says_what_may_still_run() {
+    let rig = Rig::new("limit-stop");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    rig.driver.on_exec(|_| adytum::exec::Output { timed_out: true, ..adytum::exec::Output::default() });
+    rig.driver.fail_next(adytum::testing::Op::Stop, adytum::testing::Leaves::Nothing);
+    let r = rig.go("exec --timeout 5 adytum-test-a -- sleep 60").await;
+    assert_eq!(r.code, 1);
+    assert!(r.err.contains("may still run"), "{}", r.err);
+}
+
+/// A command that ends only when it is killed.
+struct Endless {
+    killed: bool,
+    _held: Option<tokio::io::DuplexStream>,
+}
+
+type Ended<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<adytum::exec::Output, adytum::Error>> + Send + 'a>>;
+
+impl adytum::exec::DuplexControl for Endless {
+    /// As `async_trait` writes it, which this crate does not depend on.
+    fn finish<'a>(self: Box<Self>) -> Ended<'a>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            if !self.killed {
+                std::future::pending::<()>().await;
+            }
+            Ok(adytum::exec::Output::default())
+        })
+    }
+
+    fn kill(&mut self) {
+        self.killed = true;
+    }
+}
+
+/// With input that is not a terminal the command runs on a stream, which
+/// has a clock of its own: one that writes nothing, and one that closes its
+/// output and goes on.
+#[tokio::test]
+async fn a_command_on_a_stream_is_held_to_its_limit_from_its_start() {
+    for closes_output in [false, true] {
+        let rig = Rig::new(if closes_output { "limit-closed" } else { "limit-silent" });
+        assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+        assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+        rig.driver.on_stream(move |_| {
+            let (ours, theirs) = tokio::io::duplex(64);
+            let (read, write) = tokio::io::split(ours);
+            // Held open, the far end is a command that writes nothing.
+            let held = if closes_output { None } else { Some(theirs) };
+            Ok(adytum::exec::Duplex::from_parts(Box::new(read), Box::new(write), Box::new(Endless { killed: false, _held: held })))
+        });
+        rig.give_input(b"x");
+        let started = std::time::Instant::now();
+        let r = rig.go("exec --timeout 1 adytum-test-a -- sleep 60").await;
+        assert_eq!(r.code, 1, "{}", r.err);
+        assert!(r.err.contains("past its limit of 1 s"), "{}", r.err);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(CellState::Stopped));
+    }
+}
+
+#[tokio::test]
+async fn a_detached_command_gets_its_limit_from_systemd() {
+    let rig = Rig::new("limit-detached");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("exec --detach --timeout 90 adytum-test-a -- sleep 900").await.code, 0);
+    let line = rig.calls().pop().unwrap();
+    assert!(line.contains("-p RuntimeMaxSec=90 -p TimeoutStopSec=5") && line.ends_with("-- sleep 900"), "{line}");
+}
