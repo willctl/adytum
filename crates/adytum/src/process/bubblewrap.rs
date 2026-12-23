@@ -106,16 +106,37 @@ impl Bubblewrap {
     }
 
     /// What pkill finds this cell's `bwrap` processes by: the start of the
-    /// line [`Bubblewrap::command`] writes, up to the cell's own folder.
+    /// line [`Bubblewrap::command`] writes, up to the cell's own folder. A
+    /// pattern that misses reads as nothing to end, so only what POSIX calls
+    /// special is escaped (GNU reads `\'` and `\<` as anchors), and a byte
+    /// outside ASCII is any byte, since pkill shows it as `?` without a
+    /// locale.
     fn running_pattern(&self, name: &CellName) -> String {
         let mut dir = String::new();
         for c in self.folders().dir(name).chars() {
-            if c.is_ascii_punctuation() && !matches!(c, '/' | '-' | '_') {
+            if !c.is_ascii() {
+                dir.push_str(&".".repeat(c.len_utf8()));
+                continue;
+            }
+            if matches!(c, '.' | '[' | ']' | '(' | ')' | '{' | '}' | '*' | '+' | '?' | '|' | '^' | '$') {
                 dir.push('\\');
             }
             dir.push(c);
         }
         format!("^([^ ]*/)?bwrap --unshare-user .* --bind {dir}/home {HOME} ")
+    }
+
+    /// Kills every command that runs in the cell. A sandbox's processes end
+    /// with its `bwrap`, which runs outside it, where nothing in the cell can
+    /// change what it is called.
+    async fn end_commands(&self, name: &CellName) -> Result<(), Error> {
+        let kill = tool("pkill").args(["--signal", "KILL", "--full", "--"]).arg(self.running_pattern(name));
+        let out = self.runner.run(&kill.deadline(QUICK_DEADLINE)).await?;
+        // 1 is pkill's word for nothing to end.
+        if !matches!(out.status, Some(0 | 1)) || out.timed_out {
+            return Err(failure("pkill", &out));
+        }
+        Ok(())
     }
 
     fn writable() -> [&'static str; 2] {
@@ -200,21 +221,20 @@ impl Driver for Bubblewrap {
         copy::fetch(&channel, guest, host).await
     }
 
-    /// Ends every command that runs in the cell, then marks it stopped. A
-    /// sandbox's processes end with its `bwrap`, which runs outside it, where
-    /// nothing in the cell can change what it is called.
+    /// Ends every command that runs in the cell, then marks it stopped.
     async fn stop(&self, name: &CellName) -> Result<(), Error> {
         self.folders().require(name).await?;
-        let kill = tool("pkill").args(["--signal", "KILL", "--full", "--"]).arg(self.running_pattern(name));
-        let out = self.runner.run(&kill.deadline(QUICK_DEADLINE)).await?;
-        // 1 is pkill's word for nothing to end.
-        if !matches!(out.status, Some(0 | 1)) || out.timed_out {
-            return Err(failure("pkill", &out));
-        }
+        self.end_commands(name).await?;
         self.folders().set_running(name, false).await
     }
 
+    /// Only the cell that carries `id`, and its commands first: one may run
+    /// in a cell marked stopped too.
     async fn remove(&self, name: &CellName, id: &CellId) -> Result<(), Error> {
+        if self.folders().require(name).await?.id.as_ref() != Some(id) {
+            return Err(Error::NotFound { name: name.to_string() });
+        }
+        self.end_commands(name).await?;
         self.folders().remove(name, id).await
     }
 

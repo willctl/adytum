@@ -95,9 +95,11 @@ async fn a_folder_is_removed_only_when_it_carries_the_recorded_id() {
     let runner = host(OTHER, false, IN_CELL);
     assert!(matches!(in_cell(&runner).remove(&name(), &ID).await, Err(Error::NotFound { .. })));
     assert!(!runner.calls().iter().any(|c| c.argv[0] == "rm"), "someone else's folder is left alone");
+    assert!(!runner.calls().iter().any(|c| c.argv[0] == "pkill"), "and what runs in it");
     let runner = host(ID, false, IN_CELL);
     in_cell(&runner).remove(&name(), &ID).await.unwrap();
     let calls = runner.argv();
+    assert!(calls.iter().any(|a| a[0] == "pkill"), "a command may run in a cell marked stopped, and none outlives its cell: {calls:#?}");
     assert_eq!(calls.last().unwrap(), &strs(&["rm", "-rf", "--", &format!("{IN_CELL}/adytum-test-p")]));
 }
 
@@ -195,17 +197,19 @@ async fn a_stop_that_cannot_end_what_runs_fails_and_leaves_the_cell_marked_runni
         _ => ok(""),
     }));
     assert!(matches!(in_cell(&runner).stop(&name()).await, Err(Error::Tool { .. })));
+    assert!(matches!(in_cell(&runner).remove(&name(), &ID).await, Err(Error::Tool { .. })), "nor is it removed under them");
     assert!(!runner.argv().iter().any(|a| a[0] == "rm"), "{:#?}", runner.argv());
 }
 
 /// The real `pkill`, on shells that only carry a bwrap line's words: the
 /// cell's own goes, and its neighbour's stays. The folder's name holds what
-/// a pattern would read as its own signs.
+/// a pattern would read as its own signs, `\'` among them once it is
+/// escaped, and a letter pkill shows as question marks without a locale.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_stop_ends_only_its_own_cells_commands() {
     use std::os::unix::process::CommandExt as _;
-    let root = std::env::temp_dir().join(format!("adytum.stop+{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("adytum.stop+o'brié(1)-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let there = root.to_string_lossy().into_owned();
     let stand_in = |cell: &str| {
