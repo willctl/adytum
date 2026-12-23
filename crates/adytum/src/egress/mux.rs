@@ -103,6 +103,9 @@ impl Inbox {
 }
 
 struct Connection {
+    /// Which connection this is. The number is the cell's to use again, and
+    /// the end of an earlier one must not be taken for this one's.
+    serial: u64,
     inbox: Arc<Inbox>,
     /// Bytes this side may still send.
     credit: Arc<Semaphore>,
@@ -133,15 +136,20 @@ pub(super) async fn carry(stream: Duplex, rules: Arc<Rules>) -> Error {
             }
         }
     });
-    let mut tasks: JoinSet<(u32, Result<(), Error>)> = JoinSet::new();
+    let mut tasks: JoinSet<(u32, u64, Result<(), Error>)> = JoinSet::new();
     let mut connections: HashMap<u32, Connection> = HashMap::new();
+    let mut serial = 0u64;
     let gone = |why: String| Error::Tool { what: "the cell's proxy port".to_owned(), status: None, stderr: why };
     loop {
         let Frame { kind, number, payload } = tokio::select! {
             Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                 match done {
-                    Ok((number, Ok(()))) => { connections.remove(&number); }
-                    Ok((_, Err(e))) => return e,
+                    Ok((number, ended, Ok(()))) => {
+                        if connections.get(&number).is_some_and(|open| open.serial == ended) {
+                            connections.remove(&number);
+                        }
+                    }
+                    Ok((_, _, Err(e))) => return e,
                     // Stopped by a CLOSE, which removed it.
                     Err(_) => {}
                 }
@@ -154,14 +162,16 @@ pub(super) async fn carry(stream: Duplex, rules: Arc<Rules>) -> Error {
             },
         };
         if kind == OPEN {
-            if connections.len() >= MOST || connections.contains_key(&number) {
+            // The tasks are counted, since each is a connection until it is over.
+            if tasks.len() >= MOST || connections.contains_key(&number) {
                 let _ = send.send(frame(CLOSE, number, &[])).await;
                 continue;
             }
             let (inbox, credit) = (Arc::new(Inbox::default()), Arc::new(Semaphore::new(WINDOW)));
             let work = connection(number, inbox.clone(), credit.clone(), send.clone(), rules.clone());
-            let task = tasks.spawn(async move { (number, work.await) });
-            connections.insert(number, Connection { inbox, credit, task });
+            serial += 1;
+            let task = tasks.spawn(async move { (number, serial, work.await) });
+            connections.insert(number, Connection { serial, inbox, credit, task });
             continue;
         }
         let Some(open) = connections.get(&number) else { continue };
@@ -251,5 +261,46 @@ mod tests {
         assert!(read_frame(&mut long.as_slice()).await.is_err());
         let Ok(read) = read_frame(&mut frame(DATA, 7, b"abc").as_slice()).await else { panic!("a whole frame") };
         assert_eq!((read.kind, read.number, read.payload.as_slice()), (DATA, 7, b"abc".as_slice()));
+    }
+
+    /// A cell may close a number and use it again while the first connection
+    /// is just ending; that end is the first's, not the second's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_number_used_again_as_its_connection_ends_is_still_held() {
+        let home = std::env::temp_dir().join(format!("adytum-mux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let rules = Rules {
+            allow: super::super::Allowlist::default(),
+            denials: super::super::Denials::open(&home, &"adytum-test-mux".parse().unwrap()).unwrap(),
+            dial: Arc::new(super::super::SystemDial),
+        };
+        let (ours, theirs) = crate::testing::duplex();
+        let route = tokio::spawn(carry(ours, Arc::new(rules)));
+        let (mut from, mut to) = tokio::io::split(theirs);
+        let ask = |host: &str| format!("CONNECT {host}.example.com:443 HTTP/1.1\r\n\r\n").into_bytes();
+        for number in 0..2000u32 {
+            to.write_all(&[frame(OPEN, number, &[]), frame(DATA, number, &ask("first")), frame(END, number, &[])].concat()).await.unwrap();
+            let since = std::time::Instant::now();
+            while since.elapsed() < std::time::Duration::from_micros(u64::from(number % 100) * 3) {
+                std::hint::spin_loop();
+            }
+            to.write_all(&[frame(CLOSE, number, &[]), frame(OPEN, number, &[])].concat()).await.unwrap();
+            // The first is over by the time its last frames were read.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            to.write_all(&frame(DATA, number, &ask("second"))).await.unwrap();
+            let answered = async {
+                let mut said = Vec::new();
+                while !String::from_utf8_lossy(&said).contains("second.example.com:443 is not on") {
+                    let read = read_frame(&mut from).await.unwrap();
+                    if (read.kind, read.number) == (DATA, number) {
+                        said.extend(read.payload);
+                    }
+                }
+            };
+            assert!(tokio::time::timeout(std::time::Duration::from_secs(5), answered).await.is_ok(), "{number} was forgotten while open");
+            to.write_all(&frame(CLOSE, number, &[])).await.unwrap();
+        }
+        route.abort();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
