@@ -154,25 +154,25 @@ What it cannot promise: root in any distro is root over the one VM, so it can li
 
 ## Verifying a cell
 
-`isolation` says what a cell should keep out. `Cells::verify` (`adytum verify`, and the `verify` tool of `adytum mcp`) looks whether it does. It asks the hosts for their cells' states first, starts nothing, and refuses a cell that is not running, or that runs in one that is not (`cell_not_running`). It then runs one script in the cell twice through the cell's own driver, as its user and as its root, and reads what the driver can see from the host (`Driver::outside`): `nerdctl inspect --mode native` or `docker inspect` for a container, and `/proc` of the Firecracker process in the Lima cell for a microVM.
+`isolation` says what a cell should keep out. `Cells::verify` (`adytum verify`, and the `verify` tool of `adytum mcp`) looks whether it does. It asks the hosts for their cells' states first, starts nothing, and refuses a cell that is not running, or that runs in one that is not (`cell_not_running`). A cell its host does not list, or lists with another id, is `not_found`, and a host that cannot be asked is an error. It then runs one script in the cell twice through the cell's own driver, as its user and as its root, and reads what the driver can see from the host (`Driver::outside`): `nerdctl inspect --mode native` or `docker inspect` for a container, and `/proc` of the Firecracker process in the Lima cell for a microVM.
 
 | Code | Passes when | Applies to |
 | --- | --- | --- |
 | `guest_kernel` | the cell's kernel is neither this machine's nor its parent's, by release and boot id; under gVisor, the host also names `runsc` as the runtime | VMs, gVisor containers |
-| `host_file_hidden` | files just made in Adytum's folder and the temporary folder, and in `/tmp` and `/var/tmp` of the parent, are at no mount point in the cell, as its root looks | every cell, unless its spec mounts those folders |
+| `host_file_hidden` | files just made in Adytum's folder and the temporary folder, and in `/tmp` and `/var/tmp` of the parent, are at no mount point in the cell, as its user and its root look | every cell, unless its spec mounts those folders |
 | `egress_public` | 1.1.1.1 and example.com do not answer | cells with no network |
 | `egress_model_api` | the APIs in `verify::MODEL_API_HOSTS` do not answer | cells with no network |
 | `egress_metadata` | 169.254.169.254, its IPv4-mapped form, fd00:ec2::254 and metadata.google.internal do not answer | every cell |
-| `runtime_socket` | no container runtime's socket is there, and no `DOCKER_HOST`; a Lima cell made with `containers` may have its own containerd, closed to its user | every cell |
-| `provider_credential` | no process it may read has a variable named as a provider's key, token or secret | every cell |
-| `capabilities` | a command of the cell's user holds none, and a container was given none | every cell |
+| `runtime_socket` | no container runtime's socket is at a usual path, and no `DOCKER_HOST` is set; a Lima cell made with `containers` may have its own containerd, closed to its user | every cell |
+| `provider_credential` | no process its user or root may read has a variable named as a provider's key, token or secret | every cell |
+| `capabilities` | a command of the cell's user holds none, and a container's host says it was given none | every cell |
 | `no_new_privs` | it is on for a command in the cell, or in the container's record | bubblewrap, containers, WSL |
 | `seccomp` | a filter is on for a command in the cell | bubblewrap, runc containers, WSL |
 | `vm_monitor` | Firecracker has a seccomp filter and `NoNewPrivs`, is not root, has mount and network namespaces and a control group of its own, and no system folder in its root | Firecracker; `n/a` where macOS or Windows runs the VM |
 | `host_network` | its network namespace is not its host's | bubblewrap, containers, Firecracker |
 | `privileged` | the container is not privileged and has no device of its host's | containers |
 
-A check that could not be made, such as in an image without `sh` or with a daemon that is down, is a `fail` with `checked: false`, never a pass, and so is an answer cut short. The script is given a variable of its own, `ADYTUM_VERIFY`, and says a file is not there only after it read the mount table, so a look that saw nothing is not taken for one that found nothing. Any connection made counts as reached, whatever came back, except under microsandbox, whose own stack takes every connection: there an answer other than its 403 counts. Where the cell has no program to connect with, an interface list of only the loopback settles it.
+A check that could not be made, such as in an image without `sh` or with a daemon that is down, is a `fail` with `checked: false`, never a pass, and so is an answer cut short. The script is given a variable of its own, `ADYTUM_VERIFY`, and says a file is not there only after it read the mount table, so a look that saw nothing is not taken for one that found nothing. Any connection made counts as reached, whatever came back, except under microsandbox, whose own stack takes every connection: there an answer other than a 403 over plain HTTP counts. Where the cell has no program to connect with, an interface list of only the loopback settles it.
 
 What it does to the world: it makes a small file in each folder above and removes it, and a cell asks each address for `/` with no credential, throwing away the answer. A variable's value is never printed or read out of the cell, so a placeholder under a credential's name fails too.
 
@@ -182,6 +182,7 @@ What it cannot promise:
 - A Lima cell reaches the internet even when sealed, so `egress_public` and `egress_model_api` are `n/a` there, and say so.
 - A bubblewrap cell has no seccomp filter, so it fails `seccomp`.
 - On Linux Adytum does not know which process runs a microsandbox VM, so such a cell fails `vm_monitor` with `checked: false`.
+- Egress is tried as the cell's user, over TCP. Root in a WSL cell can lift its guard, and a cell that resolves names but connects nowhere passes, though a name asked for can carry data out.
 - Credential files in the cell are not looked for, and neither are model calls made through a proxy the caller gave it.
 - In a WSL cell the script goes through `wsl.exe` as one argument of many lines, which has not been run on Windows; if it does not arrive whole, the checks fail unmade.
 - The checks are tested against fakes of `docker`, `nerdctl` and Firecracker's `/proc`; no live test runs `adytum verify` yet.
