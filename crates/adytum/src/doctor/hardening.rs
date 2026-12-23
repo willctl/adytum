@@ -93,17 +93,29 @@ fn processor(host: &Hardening) -> Finding {
             "Look at /sys/devices/system/cpu/vulnerabilities; a VM's or a container's own view may hide it.",
         );
     };
-    // The kernel's word for an open flaw starts with a capital; `SMT
-    // vulnerable` within a mitigation is about sharing a core.
-    let open: Vec<&str> = all.iter().filter(|(_, says)| says.contains("Vulnerable")).map(|(name, _)| name.as_str()).collect();
-    if open.is_empty() {
-        return Finding::ok(id, format!("The kernel says none of the {} processor flaws it knows is open here.", all.len()));
+    // `SMT vulnerable` within a mitigation is about sharing a core, which
+    // is said apart. Any other `vulnerable` is an open flaw, whatever its
+    // case: l1tf says `VMX: vulnerable` where a guest can read its host.
+    let named = |is: &dyn Fn(&str) -> bool| all.iter().filter(|(_, says)| is(says)).map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+    let open = named(&|says| says.replace("SMT vulnerable", "").to_lowercase().contains("vulnerable"));
+    let unknown = named(&|says| says.starts_with("Unknown"));
+    if !open.is_empty() {
+        return Finding::warn(
+            id,
+            format!("The kernel says this processor is open to {open}, through which a program in a cell may read memory outside it."),
+            "Install current microcode and kernel updates, and leave the kernel's mitigations at their defaults (no mitigations=off on its command line).",
+        );
     }
-    Finding::warn(
-        id,
-        format!("The kernel says this processor is open to {}, through which a program in a cell may read memory outside it.", open.join(", ")),
-        "Install current microcode and kernel updates, and leave the kernel's mitigations at their defaults (no mitigations=off on its command line).",
-    )
+    if !unknown.is_empty() {
+        return Finding::warn(
+            id,
+            format!("The kernel cannot say whether this processor is open to {unknown}, through which a program in a cell may read memory outside it."),
+            "In a VM only its host knows: look at /sys/devices/system/cpu/vulnerabilities there. Elsewhere, install current microcode and kernel updates.",
+        );
+    }
+    let shared = named(&|says| says.contains("SMT vulnerable"));
+    let shared = if shared.is_empty() { shared } else { format!(" Two threads that share a core can still leak to each other through {shared}; turning SMT off ends that.") };
+    Finding::ok(id, format!("The kernel says none of the {} processor flaws it knows is open here.{shared}", all.len()))
 }
 
 fn swap(host: &Hardening) -> Finding {
@@ -166,10 +178,28 @@ mod tests {
     #[test]
     fn an_open_processor_flaw_is_named_and_a_mitigated_one_is_not() {
         assert_eq!(processor(&good()).verdict, Verdict::Ok);
-        for says in ["Vulnerable", "Vulnerable: Clear CPU buffers attempted, no microcode", "KVM: Vulnerable"] {
+        assert!(processor(&good()).message.contains("through mds; turning SMT off"), "a mitigation's own caveat is said");
+        for says in [
+            "Vulnerable",
+            "Vulnerable: Clear CPU buffers attempted, no microcode",
+            "KVM: Vulnerable",
+            "Processor vulnerable",
+            // l1tf with KVM's own flush off, which is a guest reading its host.
+            "Mitigation: PTE Inversion; VMX: vulnerable",
+            "Mitigation: PTE Inversion; VMX: vulnerable, SMT vulnerable",
+        ] {
             let host = Hardening { vulnerabilities: Some(vec![("mds".to_owned(), "Not affected".to_owned()), ("mmio_stale_data".to_owned(), says.to_owned())]), ..good() };
             let found = processor(&host);
             assert!(is_warn(&found) && found.message.contains("mmio_stale_data") && !found.message.contains("mds"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_flaw_the_kernel_cannot_judge_is_a_warning_never_a_good_answer() {
+        for says in ["Unknown: Dependent on hypervisor status", "Unknown: No mitigations", "Unknown (XEN PV detected, hypervisor mitigation required)"] {
+            let host = Hardening { vulnerabilities: Some(vec![("l1tf".to_owned(), "Not affected".to_owned()), ("srbds".to_owned(), says.to_owned())]), ..good() };
+            let found = processor(&host);
+            assert!(is_warn(&found) && found.message.contains("srbds") && !found.message.contains("l1tf"), "{found:?}");
         }
     }
 
