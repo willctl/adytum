@@ -40,6 +40,7 @@ The rules for a cell with a parent, each with its own refusal code:
 - The parent's kind can run the child's kind (`parent_cannot_host`).
 - A sealed parent holds only sealed cells (`parent_sealed`).
 - The child asks for no more CPUs or memory than its parent has, and a VM child no more disk (`child_too_big`). Each child is held to this alone: they are limits, not reservations, so cells in one parent can ask for its whole size each.
+- No size is 0 (`no_limit`), nested or not: docker and nerdctl read `--cpus 0` and `--memory 0` as no limit at all. A Firecracker cell has at most 32 CPUs (`cell_too_big`), the most its monitor gives.
 - A nested cell publishes no ports (`nested_port`) and mounts nothing from this machine (`nested_mount`): its ports would open inside the parent, and its mounts would come from the parent, where no rule here can see them.
 - At most three cells stand between this machine and a cell (`too_deep`).
 - A clone is made where its source runs (`clone_host`), from a recorded cell (`clone_source_missing`) that holds no cells (`clone_has_cells`), so a copy never carries a VM's containers unrecorded.
@@ -71,7 +72,7 @@ Lima runs one script of Adytum's as root at every boot: the firewall above, then
 
 A Lima cell made with `containers` on runs rootful containerd and nerdctl from the archive Lima 2.1.2 pins by digest; the rootless one Lima starts by default stays off. Its boot script installs gVisor's `runsc` and containerd shim once, from the release archive pinned by version and sha256 in `pins.json`, checked before anything is unpacked. The container driver speaks docker's command line, so `nerdctl` in a Lima cell and `docker` on this machine both work. Its image is pinned by digest (`OciImage`), because a tag can move.
 
-Every container runs `sleep infinity` under an init, under gVisor (`--runtime io.containerd.runsc.v1`, systrap, gVisor's default platform) unless its options say runc, as user 1000:1000, with `--cap-drop ALL`, `--security-opt no-new-privileges`, a pids limit and no log of nerdctl's. A sealed one gets `--network none`, so it reaches neither this machine nor its parent's network. An open one is on nerdctl's bridge inside its parent, behind the parent's firewall, or with a named network on a bridge of its own: `adytum-` and a hash of the wall and the network name, as a Lima network's switch is named, made by the first container on it and removed with the last one (`adytum.network` on each container names it). nerdctl isolates its bridges from each other, so two networks are two LANs; a sealed container or one on this machine cannot have a named network. No container publishes a port. `ExecOpts { root: true, .. }` runs as uid 0, still with no capabilities.
+Every container runs `sleep infinity` under an init, under gVisor (`--runtime io.containerd.runsc.v1`, systrap, gVisor's default platform) unless its options say runc, as user 1000:1000, with `--cap-drop ALL`, `--security-opt no-new-privileges`, a pids limit, a CPU limit, a memory limit that counts swap too (`--memory-swap`; without it docker adds as much swap again) and no log of nerdctl's. A sealed one gets `--network none`, so it reaches neither this machine nor its parent's network. An open one is on nerdctl's bridge inside its parent, behind the parent's firewall, or with a named network on a bridge of its own: `adytum-` and a hash of the wall and the network name, as a Lima network's switch is named, made by the first container on it and removed with the last one (`adytum.network` on each container names it). nerdctl isolates its bridges from each other, so two networks are two LANs; a sealed container or one on this machine cannot have a named network. No container publishes a port. `ExecOpts { root: true, .. }` runs as uid 0, still with no capabilities.
 
 A container carries the ledger's `CellId` as the label `adytum.cell`, and its wall as `adytum.wall`. The driver lists only containers that carry an id, and removes a container only when it carries the id the ledger recorded: a container that took the name since is someone else's and is left alone. A name taken while the image was pulled is a `name_taken` refusal, never a cleanup. Whether a container exists is read from `ps` alone, never from what a command printed, and only the cell's own driver can count it removed: a host that cannot be reached is an error.
 
@@ -85,7 +86,7 @@ A bubblewrap cell is a folder on its host and a sandbox around each command run 
 
 ### bubblewrap
 
-`bwrap` with user, IPC, process, network, host-name and (where there is one) cgroup namespaces of its own, `--disable-userns` so the command cannot make more, `--die-with-parent`, `--new-session`, `--cap-drop ALL`, and `--clearenv` with `HOME`, `TMPDIR`, a system `PATH`, `LANG` and the caller's variables. The command sees `/usr`, `/etc` and the usual links read-only, a `/proc` and `/dev` of its own, its `home` at `/home/cell` and its `tmp` at `/tmp`, and nothing else of the host's files. Its network namespace holds only its own loopback. It runs as uid 1000 inside the namespace; `ExecOpts::root` makes that uid 0, with no capabilities. When the command ends, its process namespace ends, and every process in it.
+`bwrap` with user, IPC, process, network, host-name and (where there is one) cgroup namespaces of its own, `--disable-userns` so the command cannot make more, `--die-with-parent`, `--new-session`, `--cap-drop ALL`, and `--clearenv` with `HOME`, `TMPDIR`, a system `PATH`, `LANG` and the caller's variables. The command sees `/usr`, `/etc` and the usual links read-only, a `/proc` and `/dev` of its own, its `home` at `/home/cell` and its `tmp` at `/tmp`, and nothing else of the host's files. Its network namespace holds only its own loopback. It runs as uid 1000 inside the namespace; `ExecOpts::root` makes that uid 0, with no capabilities. When the command ends, its process namespace ends, and every process in it. A stop ends the commands that still run: `pkill` finds their `bwrap` by the start of its line, up to the cell's own folder, and kills it, and only then is the cell marked stopped; if `pkill` fails, the stop does. `bwrap` runs outside the sandbox, so nothing in the cell can hide it.
 
 On Linux `bwrap` runs as the person who runs Adytum, and a create by root is refused, since a cell's processes would then be root outside their namespace. In a Lima cell, the driver runs as root through the cell's runner and starts `bwrap` as the cell's unprivileged `cell` user through `setpriv --reuid=cell --regid=cell --init-groups --inh-caps=-all`; the folders are under `/var/lib/adytum/bubblewrap`, with `home` and `tmp` owned by `cell`. A Lima cell made with `bubblewrap` on installs the image's own `bubblewrap` package at boot, after the firewall, and where Ubuntu restricts user namespaces (`kernel.apparmor_restrict_unprivileged_userns`) loads an AppArmor profile that lets `/usr/bin/bwrap` alone make one.
 
@@ -105,7 +106,7 @@ A Firecracker cell is a Firecracker microVM in a Lima cell made with `firecracke
 
 The Lima cell's boot script, after the firewall, installs `firecracker` and `jailer` from the release archive, and the guest kernel (6.1.188) and root file system (Ubuntu 24.04) from Firecracker's own CI artifacts, each pinned in `pins.json` and checked by sha256 before it is used. From the root file system it builds one of Adytum's: the image's uid 1000 becomes `cell` with no password, root's password is locked, there is no sudo, ssh and the login prompts are masked, and systemd starts Adytum's agent first. The build is stamped with a hash of the pins, the agent and the script, so a change to any of them builds it again. The script also makes `adytum-vmm` (uid 64000), the user the jailer drops Firecracker to.
 
-Each cell is a folder in `/var/lib/adytum/firecracker/cells`, mode 0700 under a root-only folder, holding `id` (the ledger's id, written first), `net` for an open cell, its copy of the root file system, grown to the cell's disk with `resize2fs`, and its Firecracker configuration. A listing reads only `id` and `net`, and a folder is removed only when its `id` is the one recorded. A started cell is a transient systemd unit, `adytum-firecracker-<name>`, which runs the jailer: it chroots into a jail made for this start, with the cell's disk linked in, makes a PID namespace, joins the cell's network namespace, drops to `adytum-vmm` and starts Firecracker with `--no-api`, so nothing can reconfigure it. A cell is running while its unit is. A stop asks the guest to power off, which ends Firecracker, and stops the unit if it has not ended after 60 seconds; then the namespace and the jail go. A clone copies a stopped cell's disk into a new folder with its own id and network.
+Each cell is a folder in `/var/lib/adytum/firecracker/cells`, mode 0700 under a root-only folder, holding `id` (the ledger's id, written first), `net` for an open cell, its copy of the root file system, grown to the cell's disk with `resize2fs`, and its Firecracker configuration. A listing reads only `id` and `net`, and a folder is removed only when its `id` is the one recorded. A started cell is a transient systemd unit, `adytum-firecracker-<name>`, which runs the jailer: it chroots into a jail made for this start, with the cell's disk linked in, makes a PID namespace, joins the cell's network namespace, drops to `adytum-vmm` and starts Firecracker with `--no-api`, so nothing can reconfigure it. The unit also bounds the monitor, as [the limits](#sizes-and-time-limits) say. A cell is running while its unit is. A stop asks the guest to power off, which ends Firecracker, and stops the unit if it has not ended after 60 seconds; then the namespace and the jail go. A clone copies a stopped cell's disk into a new folder with its own id and network.
 
 ### Commands go over vsock
 
@@ -150,6 +151,35 @@ What it cannot promise: root in any distro is root over the one VM, so it can li
 ## What a cell says it isolates
 
 `CellSpec::isolation` answers for each kind, its seal and where it runs: the backend, the boundary (`hypervisor`, `user_space_kernel`, `shared_kernel`, or `external` for OpenShell, whose policy Adytum does not write), its user, its network, whether and why it reaches this machine's loopback and LAN, what of this machine's files it can touch, and its gaps. `adytum ls --json` and `adytum create --json` carry it for every cell, and `adytum ls` shows the boundary. `adytum doctor` says which backends this machine can run (`backends`, `backend-bubblewrap`, `backend-microsandbox`, `backend-firecracker`, `backend-wsl`): Lima's version, `bwrap`'s version and whether user namespaces are restricted, `msb`'s version and, on Linux, whether `/dev/kvm` is there, whether this Mac can make the Lima cell Firecracker runs in, and on Windows, WSL's version.
+
+On Linux it also reads what the host's own settings do to every wall on it, and warns, since cells still run there: `host-cpu` (a processor flaw the kernel calls `Vulnerable`), `host-swap` (any swap, where a cell's memory could be written to a disk), `host-kvm` (`/dev/kvm` not root's, or open to every user) and `host-nested` (whether KVM lets VMs run VMs, which is information). A file it cannot read is a warning, never a good answer. It reads this machine only, not the inside of a Lima cell. Adytum does not use Kata, so it has no row for Kata's settings or its deprecated Go runtime.
+
+## Sizes and time limits
+
+What bounds a cell, and what enforces it:
+
+| Kind | CPU and memory | Processes | Root file system | Not bounded |
+|---|---|---|---|---|
+| Lima | the VM's size | the guest's own limits | writable, on the VM's disk | |
+| Container | `--cpus`, `--memory` and `--memory-swap` | `--pids-limit 4096` | writable, on the parent's disk | its disk |
+| Firecracker | the VM's size, and the monitor's unit: the guest's memory and 256 MiB, no swap, one CPU more than the guest has | 128 tasks for the monitor; the guest's own limits inside | writable, on the cell's own disk file | |
+| microsandbox | the VM's size | the guest's own limits | writable | its disk; what the monitor uses beside the guest, which is microsandbox's |
+| bubblewrap | none | none | the host's `/usr` and `/etc`, read-only | CPU, memory, processes and disk |
+| WSL | the WSL VM's, shared with every distro | none of its own | writable, on the distro's disk | CPU, memory, processes and disk |
+
+- A Firecracker start reads the sizes back from the cell's configuration, and a cell whose sizes cannot be read is not started. The unit sets `NoNewPrivileges`, so the jailer has it from its start; Firecracker sets it for itself too, with its built-in seccomp filter, which Adytum never turns off. The jailer makes no cgroup unless it is asked to, so Firecracker stays in the unit's. A guest has no serial console and no API, and starts from its kernel, never from a snapshot, so no two guests share memory pages through one.
+- A container's root file system stays writable. Its commands run as uid 1000 with no capabilities, so they write only what the image lets that user write, but `adytum cp --owner` and `adytum exec --root` put files anywhere in it, which `--read-only` would end.
+- No spec can ask for a privileged container, a capability, a device, or a namespace of its host's.
+
+`adytum exec --timeout S` bounds a command from its start, whatever it does with its input and output. When the time is up, Adytum stops the cell, with every cell inside it, because a program the command started may have left its process group, and only a stop ends every one. The exit code is 1, and `--json` says `"timed_out": true`. Nothing starts the cell or the command again. If the stop fails, that is the error, and it says that what the command started may still run. A limit that is not a whole number of seconds above 0 is a wrong command line, so nothing runs. With `--detach` the limit is the unit's `RuntimeMaxSec`: systemd, in the guest, ends that unit's processes alone.
+
+What a time limit cannot promise:
+
+- `adytum` keeps the limit itself, so it does not hold once `adytum` is killed. In a Lima cell a `timeout` that runs as root in the guest then ends the command and its process group within a second of the limit, where the command's input was not forwarded; a detached unit's limit is systemd's own.
+- A Firecracker cell is asked to power off first, so a command may go on for up to 60 seconds more; a container has docker's 10 seconds.
+- A command in a process cell needs no start, so a new one can run in a cell that a limit stopped.
+- There is no limit on how long a cell itself runs.
+- In the library, `ExecOpts::deadline` ends the caller's end of a command. The command inside ends with it in a Lima, WSL, bubblewrap or Firecracker cell, but may run on in a container or a microsandbox cell until the cell is stopped.
 
 ## Desktops and views
 
@@ -233,5 +263,6 @@ What other kinds would need from the design, so the design keeps room for them. 
 - Rootless containerd in a Lima cell, which would keep a gVisor escape from root in the VM.
 - Container images built rather than pulled.
 - An Apple `container` driver, whose only closed network is `--network none` and which installs with an administrator's password.
-- Limits on a process cell's CPU, memory and disk, and a seccomp filter for bubblewrap.
+- Limits on a process cell's CPU, memory, processes and disk, and a seccomp filter for bubblewrap.
+- A limit on how long a cell runs, kept outside the cell.
 - Containers under kata.

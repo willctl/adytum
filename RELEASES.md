@@ -18,6 +18,10 @@
 - Several `adytum` commands can run at once: each operation holds a lock on `ops/<id>.lock` beside the ledger until it settles, and a reconcile leaves an operation another process is running alone, so a `start` no longer fails with "already settled".
 - A ledger a newer Adytum wrote is `ledger_newer`, whose fix is to install the current build. No fix for a ledger Adytum cannot read says to delete anything; `adytum doctor` reports a newer ledger, the build's commit (`build`) and whether the `adytum` on PATH is the same build (`on-path`). `adytum --version` names the commit.
 - `scripts/install.sh` installs `adytum` with the pinned Rust, whatever `cargo` is first on PATH. The crates need Rust 1.89.
+- Sizes are always limits: a size of 0, which docker and nerdctl read as no limit, is refused for every kind by the rules themselves, not only by the command (new refusal: `no_limit`), and a Firecracker cell has at most 32 CPUs (`cell_too_big`). A container's memory limit counts its swap. A Firecracker cell's unit bounds the monitor's memory, swap, CPU and tasks and sets `NoNewPrivileges`, and a cell whose sizes cannot be read is not started.
+- `adytum exec --timeout S` stops the cell, with everything in it, when the command still runs after S seconds; with `--detach` systemd ends that unit alone. `adytum exec --json` has `timed_out`. In a Lima cell, `ExecOpts::deadline` ends the command in the guest too.
+- Stopping a bubblewrap cell ends the commands that run in it. It only marked the cell stopped before.
+- `adytum doctor` on Linux has `host-cpu`, `host-swap`, `host-kvm` and `host-nested`, and `doctor::Machine` has `hardening`.
 
 ## 0.2.0 (rewrite)
 

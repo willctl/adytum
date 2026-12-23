@@ -71,6 +71,8 @@ It serves the text for 3 pastes or 60 seconds, then empties the clipboard; `adyt
 
 `adytum exec` returns when every process that holds its output has ended, so a program that stays up, or forks one that does, holds it. Start such a program with `adytum exec --detach <cell> -- <command>`: it runs as a systemd unit of its own, and the command prints the unit's name and how to read its log.
 
+Give work nobody is watching a limit: `adytum exec --timeout <seconds> <cell> -- <command>` stops the whole cell if the command still runs when the time is up, so use it in a cell that holds nothing else you need running. With `--detach` it ends that unit alone.
+
 ## When something fails
 
 Every error ends with a fix. Follow it. Some that agents meet:
