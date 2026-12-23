@@ -16,7 +16,7 @@ use adytum::egress::{Allowlist, Destination, Dial, Egress, SystemDial};
 use adytum::exec::{Command, Runner, SystemRunner};
 use adytum::testing::{duplex_ending, failed, FakeDriver};
 use adytum::{CellName, CellSpec, CellState, ContainerOptions, Driver, Error, Kind, Resources};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 const CELL: &str = "adytum-test-egress";
@@ -294,5 +294,72 @@ async fn a_cell_with_a_network_or_without_python_gets_no_route() {
     });
     let none = Egress::open(driver, &spec(container(), true), Allowlist::default(), &home, 3128).await;
     assert!(matches!(none, Err(Error::Tool { status: Some(127), stderr, .. }) if stderr.contains("python3")));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A stream's end that notes whether its stderr was taken to be read.
+struct Loud {
+    said: Option<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
+    taken: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl adytum::exec::DuplexControl for Loud {
+    async fn finish(self: Box<Self>) -> Result<adytum::exec::Output, Error> {
+        Ok(adytum::exec::Output::default())
+    }
+
+    fn kill(&mut self) {}
+
+    fn take_stderr(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>> {
+        self.taken.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.said.take()
+    }
+}
+
+/// Anything that runs as the cell's user can write to the program's stderr,
+/// and what nobody reads is held in this machine's memory.
+#[tokio::test]
+async fn what_the_cell_says_on_stderr_is_read_while_the_route_is_open() {
+    let home = std::env::temp_dir().join(format!("adytum-egress-loud-{}", std::process::id()));
+    let driver = Arc::new(FakeDriver::new());
+    driver.add_cell(&CELL.parse().expect("a name"), CellState::Running);
+    let taken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (say, said) = tokio::sync::mpsc::unbounded_channel();
+    let (parts, far) = (Mutex::new(Some(said)), Arc::new(Mutex::new(None)));
+    let (flag, keep) = (taken.clone(), far.clone());
+    driver.on_stream(move |_| {
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        let (read, write) = tokio::io::split(ours);
+        let control = Loud { said: parts.lock().expect("no panic").take(), taken: flag.clone() };
+        // The frame that says it listens.
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let wrote = std::pin::Pin::new(&mut theirs).poll_write(&mut cx, &[0; 9]);
+        assert!(matches!(wrote, std::task::Poll::Ready(Ok(9))));
+        *keep.lock().expect("no panic") = Some(theirs);
+        Ok(adytum::exec::Duplex::from_parts(Box::new(read), Box::new(write), Box::new(control)))
+    });
+    let mut route = Egress::open(driver, &spec(container(), true), Allowlist::default(), &home, 3128).await.expect("a route");
+    assert!(taken.load(std::sync::atomic::Ordering::SeqCst), "nobody reads it");
+    say.send(vec![b'x'; 1 << 20]).expect("still read");
+    assert!(tokio::time::timeout(Duration::from_millis(100), route.closed()).await.is_err(), "and it closes nothing");
+    assert!(!say.is_closed(), "it is read, not cut: a tool with a broken stderr may die");
+    drop(route);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_answers_with_something_else_and_stays_is_not_waited_for() {
+    let home = std::env::temp_dir().join(format!("adytum-egress-junk-{}", std::process::id()));
+    let driver = FakeDriver::new();
+    driver.add_cell(&CELL.parse().expect("a name"), CellState::Running);
+    driver.on_stream(|_| {
+        let cmd = Command::new("sh").args(["-c", "echo not the program >&2; echo not the program at all; exec sleep 60"]).pass_env(&["PATH"]);
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(SystemRunner::new().duplex(&cmd)))
+    });
+    let cell = spec(container(), true);
+    let open = Egress::open(Arc::new(driver), &cell, Allowlist::default(), &home, 3128);
+    let refused = tokio::time::timeout(Duration::from_secs(20), open).await.expect("it gives up");
+    assert!(matches!(refused, Err(Error::Tool { stderr, .. }) if stderr.contains("not the program")));
     let _ = std::fs::remove_dir_all(&home);
 }

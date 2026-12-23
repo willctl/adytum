@@ -18,7 +18,7 @@ mod proxy;
 mod ranges;
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
@@ -28,7 +28,7 @@ pub use destination::{Allowlist, Destination, Host};
 pub use proxy::{Dial, SystemDial};
 pub use ranges::{never, METADATA};
 
-use crate::exec::tail;
+use crate::exec::{tail, Duplex};
 use crate::{CellName, CellSpec, Driver, Error, ExecOpts, KindName, Refusal, RefusalCode};
 
 /// The program in the cell.
@@ -36,6 +36,8 @@ pub const CARRY: &str = include_str!("carry.py");
 /// Where the cell finds the proxy, unless the caller picks another port.
 pub const PORT: u16 = 3128;
 const READY_WAIT: Duration = Duration::from_secs(60);
+const END_WAIT: Duration = Duration::from_secs(5);
+const HEARD: usize = 4096;
 
 /// Refuses a cell an allowlist would hold nothing back in, and one whose
 /// commands could not reach the proxy.
@@ -61,6 +63,41 @@ pub fn carry_argv(port: u16) -> Vec<String> {
     ["python3", "-I", "-c", CARRY].iter().map(|a| (*a).to_owned()).chain([port.to_string()]).collect()
 }
 
+/// Reads the program's stderr until it ends and keeps the last of it.
+/// Anything in the cell that runs as the same user can write there, and what
+/// nobody reads is held in this machine's memory, whole.
+fn listen(stream: &mut Duplex) -> Option<(Arc<Mutex<Vec<u8>>>, JoinHandle<()>)> {
+    let mut chunks = stream.take_stderr()?;
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let keep = heard.clone();
+    let task = tokio::spawn(async move {
+        while let Some(chunk) = chunks.recv().await {
+            let mut kept = keep.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.extend_from_slice(&chunk);
+            let over = kept.len().saturating_sub(HEARD);
+            kept.drain(..over);
+        }
+    });
+    Some((heard, task))
+}
+
+/// Why the program did not listen. It may still run, so it is not waited for
+/// long; its stream takes it along.
+async fn did_not_listen(stream: Duplex, heard: Option<(Arc<Mutex<Vec<u8>>>, JoinHandle<()>)>) -> Error {
+    let (status, mut stderr) = match tokio::time::timeout(END_WAIT, stream.finish()).await {
+        Ok(Ok(out)) => (out.status, out.stderr),
+        Ok(Err(e)) => return e,
+        Err(_) => (None, Vec::new()),
+    };
+    if let Some((heard, task)) = heard {
+        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        stderr.extend_from_slice(&heard.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+    let said = tail(&String::from_utf8_lossy(&stderr));
+    let stderr = if said.is_empty() { "It did not start listening; the cell needs python3.".to_owned() } else { said };
+    Error::Tool { what: "the cell's proxy port".to_owned(), status, stderr }
+}
+
 /// A sealed cell's one route out. It closes when this is dropped.
 pub struct Egress {
     port: u16,
@@ -80,15 +117,13 @@ impl Egress {
         check_cell(spec)?;
         let denials = Denials::open(adytum_home, &spec.name)?;
         let mut stream = driver.stream(&spec.name, &carry_argv(port), ExecOpts::default()).await?;
+        let heard = listen(&mut stream);
         let ready = tokio::time::timeout(READY_WAIT, mux::ready(&mut stream)).await;
         if !matches!(ready, Ok(true)) {
             if ready.is_err() {
                 stream.kill();
             }
-            let out = stream.finish().await?;
-            let said = tail(&out.stderr_lossy());
-            let stderr = if said.is_empty() { "It did not start listening; the cell needs python3.".to_owned() } else { said };
-            return Err(Error::Tool { what: "the cell's proxy port".to_owned(), status: out.status, stderr });
+            return Err(did_not_listen(stream, heard).await);
         }
         let rules = Arc::new(proxy::Rules { allow, denials, dial });
         Ok(Egress { port, task: tokio::spawn(mux::carry(stream, rules)) })
