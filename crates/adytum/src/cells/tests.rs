@@ -696,3 +696,22 @@ async fn a_cell_that_is_not_running_is_refused_a_verify_and_nothing_is_started()
     assert!(!driver.calls().iter().any(|c| c.to_string().starts_with("exec")), "{:?}", driver.calls());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_cell_that_took_the_name_is_not_verified_in_its_place() -> T {
+    let driver = Arc::new(FakeDriver::new());
+    let cells = Cells::memory(driver.clone())?;
+    let cell = spec("adytum-test-a")?;
+    cells.create(&cell).await?;
+    cells.start(&cell.name).await?;
+    driver.lose(&cell.name);
+    assert_eq!(cells.verify(&cell.name).await.err().map(|e| e.code()), Some("not_found"), "the ledger alone says it runs");
+    driver.create(&cell, &CellId::new_random()?).await?;
+    driver.start(&cell.name).await?;
+    assert_eq!(cells.verify(&cell.name).await.err().map(|e| e.code()), Some("not_found"));
+    driver.fail_next_list(None);
+    driver.fail_next_list(None);
+    assert!(cells.verify(&cell.name).await.is_err(), "a host that does not answer is no cell seen running");
+    assert!(!driver.calls().iter().any(|c| c.to_string().starts_with("exec")), "{:?}", driver.calls());
+    Ok(())
+}

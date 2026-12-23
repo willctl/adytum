@@ -304,6 +304,15 @@ impl Cells {
             )
             .into());
         }
+        // The ledger's word is not enough: a host that did not answer, a cell
+        // that is gone and one of the same name that is another's all read as
+        // running there.
+        for c in ancestors(&cells, name).into_iter().rev().chain([cell]) {
+            let listed = self.drivers.driver(c.spec.kind.name(), self.host(&cells, c.spec.parent.as_ref())?)?.list().await?;
+            if !listed.iter().any(|l| l.name == c.spec.name && l.id.is_none_or(|i| i == c.id)) {
+                return Err(Error::NotFound { name: c.spec.name.to_string() });
+            }
+        }
         let host = self.host(&cells, cell.spec.parent.as_ref())?;
         let driver = self.drivers.driver(cell.spec.kind.name(), host.clone())?;
         let mut folders = vec![self.home.clone(), std::env::temp_dir()];
