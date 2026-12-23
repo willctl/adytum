@@ -44,10 +44,10 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-deny
             ~/.cargo/bin/cargo-shear
-          key: rust-lint-tools-deny-0.20.2-shear-1.14.0
+          key: rust-lint-tools-deny-0.22.3-shear-1.14.1
       - run: rustup toolchain install
       - if: steps.tools.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-deny@0.20.2 cargo-shear@1.14.0
+        run: cargo install --locked cargo-deny@0.22.3 cargo-shear@1.14.1
       - run: cargo fmt --all --check
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
       - run: cargo deny --locked check
