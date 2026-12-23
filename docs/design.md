@@ -163,7 +163,7 @@ What each kind of cell can reach, and where that is held:
 | bubblewrap | nothing | refused | a network namespace per command |
 | OpenShell | what its policy says | what its policy says | OpenShell; Adytum passes the policy file on and does not read it |
 
-No open cell of the kinds whose network Adytum closes reaches this machine, its LAN or a cloud's metadata. `egress::never` is that list: loopback, private, carrier, link-local, multicast and reserved addresses, 168.63.129.16, 100.100.100.200, 192.0.0/24, the IPv6 private and link-local ranges, and any IPv6 address that carries one of those IPv4 addresses. A test holds every firewall Adytum writes to the metadata addresses on it.
+No open cell of the kinds whose network Adytum closes reaches this machine, its LAN or a cloud's metadata. The allowlist below holds to a longer list, `egress::never`: loopback, private, carrier, link-local, multicast and reserved addresses, 168.63.129.16, 100.100.100.200, 192.0.0/24, the IPv6 private and link-local ranges, and any IPv6 address that carries one of those IPv4 addresses. A test holds every firewall Adytum writes to the metadata addresses on it. Multicast and the reserved ranges such as 198.18/15 are not in every firewall: a Lima cell's drops neither, and a WSL cell's not 198.18/15.
 
 A Lima or WSL cell keeps the firewall, and a microsandbox cell the network rules, of the Adytum that made it: a cell made before this list held 168.63.129.16 and 192.0.0/24 still reaches them, until it is made again. A Firecracker cell gets the current rules at each start.
 
@@ -175,14 +175,14 @@ An open cell reaches the whole internet; Adytum has no allowlist for one. For wo
 
 - The list is empty until the caller fills it. An entry is one host and one port, with no wildcard and no default port. A name has at least two labels, and an address is written the usual way, so `2130706433` and `0x7f.1` are refused (`invalid`).
 - An entry no cell may reach is refused whatever else is said (`egress_never`): an address on the list above, or a name under `localhost`, `local`, `internal`, `lan` or `home.arpa`.
-- An entry for a model provider's API is refused (`egress_model_api`) unless the caller passes `--allow-model-api`. A call to one can have the provider fetch any address, and with a key of its own the cell can carry anything out through it, so such a route goes around every other entry. The hosts are the ones Adytum knows; another provider, or a gateway of someone's own, is not recognized.
+- An entry for a model provider's API is refused (`egress_model_api`) unless the caller passes `--allow-model-api`. A call to one can have the provider fetch any address, and with a key of its own the cell can carry anything out through it, so such a route goes around every other entry. The hosts are the ones Adytum knows; another provider, a gateway of someone's own, or a provider's address written as numbers is not recognized.
 - The proxy carries `CONNECT` and nothing else, so it never handles a request's contents. It resolves the name on this machine, refuses if any address it got is one no cell may reach, and connects to the address it checked, never to the name again. An address that turns out to be this machine's own is refused too.
 - Each refusal is one line of JSON in `<ADYTUM_HOME>/egress/<cell>.jsonl` (mode 0600), written before the cell gets its answer: when, the cell, the place asked for, and why (`not_allowed`, `model_api`, `never`, `resolves_never`, `not_tunnel`, `unreadable`). Nothing the cell sent is kept beyond the host and port. A cell can cause refusals at will, so the file stops at 16 MiB; a refusal that cannot be written closes the route.
-- At most 128 connections at once, each with at most 256 KiB on its way in each direction, so one that stands still holds up no other and a cell cannot fill this machine's memory.
+- At most 128 connections at once, each with at most 256 KiB on its way in each direction, so one that stands still holds up no other and a cell cannot fill this machine's memory. One past the 128 is closed, with no line in the log.
 
 A cell with a network of its own is refused (`egress_open_cell`), since the list would hold nothing back. That is every Lima cell, sealed or not. A bubblewrap or sealed WSL cell is refused as unsupported: each of its commands has a loopback of its own.
 
-What it cannot promise: it does not look inside a tunnel, so an allowed host that serves many sites (a CDN, a storage service, a code host) reaches all of them, and any allowed host that takes uploads is a way out. The image needs `python3`. It is tested with the cell's program running on this machine against a stand-in for the internet; no live test runs it in a real cell yet.
+What it cannot promise: it does not look inside a tunnel, so an allowed host that serves many sites (a CDN, a storage service, a code host) reaches all of them, and any allowed host that takes uploads is a way out. It knows the LAN by its private addresses and this machine by its own: an allowed name that resolves to a public address of another machine on the LAN, or of the router, is connected to. The image needs `python3`. It is tested with the cell's program running on this machine against a stand-in for the internet; no live test runs it in a real cell yet.
 
 ## What a cell says it isolates
 

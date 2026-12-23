@@ -73,7 +73,7 @@ adytum egress adytum-py --allow pypi.org:443 --allow files.pythonhosted.org:443
 adytum exec adytum-py -- env HTTPS_PROXY=http://127.0.0.1:3128 pip download six
 ```
 
-The cell still has no network. A program on its own loopback carries each connection to `adytum` on this machine, which connects only to the hosts and ports named, never to this machine, its LAN or a cloud's metadata, and writes one line for each refusal in `~/.adytum/egress/<cell>.jsonl`, where the cell cannot reach it. A model provider's API is refused unless you pass `--allow-model-api`, since a call to one can fetch from and send to anywhere. The image needs `python3`. [The design](docs/design.md#egress) says what each kind of cell can reach and what an allowlist cannot stop.
+The cell still has no network. A program on its own loopback carries each connection to `adytum` on this machine, which connects only to the hosts and ports named, never to this machine, a private address or a cloud's metadata, and writes one line for each refusal in `~/.adytum/egress/<cell>.jsonl`, where the cell cannot reach it. A model provider's API is refused unless you pass `--allow-model-api`, since a call to one can fetch from and send to anywhere. The image needs `python3`. [The design](docs/design.md#egress) says what each kind of cell can reach and what an allowlist cannot stop.
 
 A process cell is a folder and a sandbox around each command, with no network at all, so it is always sealed and starts at once:
 
