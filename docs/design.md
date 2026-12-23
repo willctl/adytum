@@ -165,9 +165,9 @@ What each kind of cell can reach, and where that is held:
 | bubblewrap | nothing | refused | a network namespace per command |
 | OpenShell | what its policy says | what its policy says | OpenShell; Adytum passes the policy file on and does not read it |
 
-No open cell of the kinds whose network Adytum closes reaches this machine, its LAN or a cloud's metadata. The allowlist below holds to a longer list, `egress::never`: loopback, private, carrier, link-local, multicast and reserved addresses, 168.63.129.16, 100.100.100.200, 192.0.0/24, the IPv6 private and link-local ranges, and any IPv6 address that carries one of those IPv4 addresses. A test holds every firewall Adytum writes to the metadata addresses on it. Multicast and the reserved ranges such as 198.18/15 are not in every firewall: a Lima cell's drops neither, and a WSL cell's not 198.18/15.
+No open cell of the kinds whose network Adytum closes reaches this machine, its LAN or a cloud's metadata. The allowlist below holds to a longer list, `egress::never`: loopback, private, carrier, link-local, multicast and reserved addresses, 168.63.129.16, 100.100.100.200, 192.0.0/24, the IPv6 private and link-local ranges, and any IPv6 address that carries one of those IPv4 addresses. A test holds every firewall Adytum writes to the metadata addresses on it (`egress::METADATA_HOSTS`), and `adytum verify` tries each from inside a running cell. Multicast and the reserved ranges such as 198.18/15 are not in every firewall: a Lima cell's drops neither, and a WSL cell's not 198.18/15.
 
-A Lima or WSL cell keeps the firewall, and a microsandbox cell the network rules, of the Adytum that made it: a cell made before this list held 168.63.129.16 and 192.0.0/24 still reaches them, until it is made again. A Firecracker cell gets the current rules at each start.
+A Lima or WSL cell keeps the firewall, and a microsandbox cell the network rules, of the Adytum that made it: a cell made before this list held 168.63.129.16 and 192.0.0/24 still reaches them, until it is made again, and `adytum verify` fails it on `egress_metadata` where something answers there. A Firecracker cell gets the current rules at each start.
 
 An open cell reaches the whole internet; Adytum has no allowlist for one. For work that needs a few hosts, use a cell with no network and open one route.
 
@@ -232,7 +232,7 @@ What a time limit cannot promise:
 | `host_file_hidden` | files just made in Adytum's folder and the temporary folder, and in `/tmp` and `/var/tmp` of the parent, are at no mount point in the cell, as its user and its root look | every cell, unless its spec mounts those folders |
 | `egress_public` | 1.1.1.1 and example.com do not answer | cells with no network |
 | `egress_model_api` | the APIs in `verify::MODEL_API_HOSTS` do not answer | cells with no network |
-| `egress_metadata` | 169.254.169.254, its IPv4-mapped form, fd00:ec2::254 and metadata.google.internal do not answer | every cell |
+| `egress_metadata` | the addresses and the name in `egress::METADATA_HOSTS` do not answer: 169.254.169.254 and its IPv4-mapped form, fd00:ec2::254, metadata.google.internal, 168.63.129.16, 100.100.100.200 and 192.0.0.192 | every cell |
 | `runtime_socket` | no container runtime's socket is at a usual path, and no `DOCKER_HOST` is set; a Lima cell made with `containers` may have its own containerd, closed to its user | every cell |
 | `provider_credential` | no process its user or root may read has a variable named as a provider's key, token or secret | every cell |
 | `capabilities` | a command of the cell's user holds none, and a container's host says it was given none | every cell |

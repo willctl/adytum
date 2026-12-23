@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 pub use denials::{Denials, Why};
 pub use destination::{Allowlist, Destination, Host};
 pub use proxy::{Dial, SystemDial};
-pub use ranges::{never, METADATA};
+pub use ranges::{never, METADATA, METADATA_HOSTS};
 
 use crate::exec::{tail, Duplex};
 use crate::{CellName, CellSpec, Driver, Error, ExecOpts, KindName, Refusal, RefusalCode};

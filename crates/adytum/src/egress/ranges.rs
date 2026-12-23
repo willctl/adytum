@@ -8,6 +8,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// Every guard drops these before it accepts anything.
 pub const METADATA: &str = "169.254.0.0/16, 168.63.129.16";
 
+/// The addresses and the name clouds are known to serve metadata at, each
+/// one [`never()`] or a name that is refused. A test holds every guard to them,
+/// and [`verify`](crate::verify) tries each from inside a cell.
+pub const METADATA_HOSTS: [&str; 7] = ["169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "168.63.129.16", "100.100.100.200", "192.0.0.192"];
+
 const V4: [(Ipv4Addr, u32, &str); 13] = [
     (Ipv4Addr::new(169, 254, 0, 0), 16, "a link-local address, where clouds serve metadata"),
     (Ipv4Addr::new(168, 63, 129, 16), 32, "Azure's host agent"),

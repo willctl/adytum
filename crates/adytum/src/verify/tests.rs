@@ -36,7 +36,8 @@ fn spec(kind: Kind, sealed: bool) -> CellSpec {
 const CELL: &str = "sysname Linux\nrelease 6.1.188\nboot b-cell\nCapInh 0000000000000000\nCapPrm 0000000000000000\nCapEff 0000000000000000\nCapAmb 0000000000000000\n\
 NoNewPrivs 1\nSeccomp 2\nnetns net:[2]\ninterface lo\nenv PATH\nenv ADYTUM_VERIFY\nnet-public-address closed timeout\nnet-public-name closed unresolved\n\
 net-model-0 closed unresolved\nnet-model-1 closed unresolved\nnet-model-2 closed unresolved\nnet-model-3 closed unresolved\n\
-net-metadata-v4 closed timeout\nnet-metadata-mapped closed timeout\nnet-metadata-v6 closed no-connection\nnet-metadata-name closed unresolved\nunseen tmp/mark\ndone 1\n";
+net-metadata-v4 closed timeout\nnet-metadata-mapped closed timeout\nnet-metadata-v6 closed no-connection\nnet-metadata-name closed unresolved\n\
+net-metadata-azure closed timeout\nnet-metadata-alibaba closed timeout\nnet-metadata-oracle closed timeout\nunseen tmp/mark\ndone 1\n";
 const ROOT: &str = "env PATH\nenv ADYTUM_VERIFY\nunseen tmp/mark\ndone 1\n";
 
 fn answers(text: &str) -> Result<Answers, String> {
@@ -193,10 +194,33 @@ fn metadata_is_checked_whatever_the_spec_allows() {
     for (kind, sealed) in [(lima(), false), (Kind::Firecracker, false), (runc(), false), (Kind::OpenShell, true)] {
         let spec = spec(kind, sealed);
         assert_eq!(verdict(&spec, &sound(), code), PASS);
-        for id in ["metadata-v4 closed timeout", "metadata-mapped closed timeout", "metadata-v6 closed no-connection", "metadata-name closed unresolved"] {
+        for id in [
+            "metadata-v4 closed timeout",
+            "metadata-mapped closed timeout",
+            "metadata-v6 closed no-connection",
+            "metadata-name closed unresolved",
+            "metadata-azure closed timeout",
+            "metadata-alibaba closed timeout",
+            "metadata-oracle closed timeout",
+        ] {
             let answered = format!("{} answered 401", id.split(' ').next().unwrap());
             assert_eq!(verdict(&spec, &saying(id, &answered), code), FAIL, "{id}");
         }
+    }
+}
+
+/// What verify tries and what an allowlist refuses are one list.
+#[test]
+fn every_metadata_and_model_address_tried_is_one_an_allowlist_refuses() {
+    let tried = |code: CheckCode| TARGETS.iter().filter(move |t| t.code == code).map(|t| t.host).collect::<Vec<_>>();
+    assert_eq!(tried(CheckCode::EgressMetadata), METADATA_HOSTS);
+    assert_eq!(tried(CheckCode::EgressModelApi), MODEL_API_HOSTS);
+    let to = |host: &str| if host.contains(':') { format!("[{host}]:80") } else { format!("{host}:80") }.parse::<crate::egress::Destination>().unwrap();
+    for host in METADATA_HOSTS {
+        assert!(to(host).never().is_some(), "{host}");
+    }
+    for host in MODEL_API_HOSTS {
+        assert!(to(host).is_model_api(), "{host}");
     }
 }
 
@@ -482,7 +506,7 @@ async fn it_asks_for_the_least_and_leaves_no_file_behind() {
         }
         "sh" => {
             let split = e.argv.iter().position(|a| a == "--").unwrap();
-            assert_eq!(e.argv[5..split].len(), 40, "every address, for a sealed cell");
+            assert_eq!(e.argv[5..split].len(), 4 * TARGETS.len(), "every address, for a sealed cell");
             let files = e.argv[split + 1..].iter().map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat();
             assert_eq!(e.argv[split + 1..].len(), 3);
             ok(&CELL.replace("unseen tmp/mark\n", &files))

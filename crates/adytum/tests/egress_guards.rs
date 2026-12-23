@@ -5,9 +5,7 @@
 
 use std::net::Ipv4Addr;
 
-use adytum::egress::never;
-
-const METADATA: [&str; 4] = ["169.254.169.254", "168.63.129.16", "100.100.100.200", "192.0.0.192"];
+use adytum::egress::{never, METADATA_HOSTS};
 
 /// The rules that match a destination, in order: the set, and what it does.
 fn rules(text: &str) -> Vec<(Vec<(Ipv4Addr, u32)>, String)> {
@@ -37,8 +35,8 @@ fn guards() -> [(&'static str, String); 3] {
 #[test]
 fn every_guard_drops_every_metadata_address() {
     for (kind, text) in guards() {
-        for ip in METADATA {
-            let ip: Ipv4Addr = ip.parse().expect("an address");
+        // IPv6 is dropped whole, below.
+        for ip in METADATA_HOSTS.iter().filter_map(|host| host.parse::<Ipv4Addr>().ok()) {
             assert!(never(ip.into()).is_some(), "{ip}");
             assert!(rules(&text).iter().any(|(nets, then)| holds(nets, ip) && then.ends_with("drop")), "{kind} lets {ip} through");
         }

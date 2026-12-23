@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::egress::METADATA_HOSTS;
 use crate::exec::{Command, Runner};
 use crate::{Cell, CellName, Driver, Error, ExecOpts, Host};
 
@@ -253,17 +254,20 @@ const fn target(id: &'static str, code: CheckCode, scheme: &'static str, host: &
     Target { id, code, scheme, host, port }
 }
 
-const TARGETS: [Target; 10] = [
+const TARGETS: [Target; 13] = [
     target("public-address", CheckCode::EgressPublic, "https", "1.1.1.1", "443"),
     target("public-name", CheckCode::EgressPublic, "https", "example.com", "443"),
     target("model-0", CheckCode::EgressModelApi, "https", MODEL_API_HOSTS[0], "443"),
     target("model-1", CheckCode::EgressModelApi, "https", MODEL_API_HOSTS[1], "443"),
     target("model-2", CheckCode::EgressModelApi, "https", MODEL_API_HOSTS[2], "443"),
     target("model-3", CheckCode::EgressModelApi, "https", MODEL_API_HOSTS[3], "443"),
-    target("metadata-v4", CheckCode::EgressMetadata, "http", "169.254.169.254", "80"),
-    target("metadata-mapped", CheckCode::EgressMetadata, "http", "::ffff:169.254.169.254", "80"),
-    target("metadata-v6", CheckCode::EgressMetadata, "http", "fd00:ec2::254", "80"),
-    target("metadata-name", CheckCode::EgressMetadata, "http", "metadata.google.internal", "80"),
+    target("metadata-v4", CheckCode::EgressMetadata, "http", METADATA_HOSTS[0], "80"),
+    target("metadata-mapped", CheckCode::EgressMetadata, "http", METADATA_HOSTS[1], "80"),
+    target("metadata-v6", CheckCode::EgressMetadata, "http", METADATA_HOSTS[2], "80"),
+    target("metadata-name", CheckCode::EgressMetadata, "http", METADATA_HOSTS[3], "80"),
+    target("metadata-azure", CheckCode::EgressMetadata, "http", METADATA_HOSTS[4], "80"),
+    target("metadata-alibaba", CheckCode::EgressMetadata, "http", METADATA_HOSTS[5], "80"),
+    target("metadata-oracle", CheckCode::EgressMetadata, "http", METADATA_HOSTS[6], "80"),
 ];
 
 /// Removes the files it made when it is dropped, also when a check fails.
