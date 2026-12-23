@@ -37,6 +37,12 @@ pub fn lima_home_in(adytum_home: &Path) -> PathBuf {
     adytum_home.join("lima")
 }
 
+/// The part of a cell's boot script that writes and loads its firewall, for
+/// a caller that checks what it closes.
+pub fn firewall_script() -> String {
+    guest::provision_script()
+}
+
 /// Cells as Lima VMs, by running `limactl` with a `LIMA_HOME` of Adytum's
 /// own, so the VMs in Lima's default home are never listed or reached.
 pub struct Lima {

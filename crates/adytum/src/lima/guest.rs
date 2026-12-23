@@ -21,7 +21,7 @@ pub(crate) fn as_root(argv: Vec<String>) -> Vec<String> {
 /// exec user and loads the firewall. docs/design.md says why each rule is
 /// there.
 pub(crate) fn provision_script() -> String {
-    SCRIPT.replace("@USER@", EXEC_USER).replace("@HOST@", HOST_ADDRESS)
+    SCRIPT.replace("@USER@", EXEC_USER).replace("@HOST@", HOST_ADDRESS).replace("@METADATA@", crate::egress::METADATA)
 }
 
 const SCRIPT: &str = r#"#!/bin/sh
@@ -55,12 +55,17 @@ own=$(ip -4 -o route show scope link | awk '$1 ~ /^[0-9.]+\/[0-9]+$/ { print $1 
   echo "delete table inet adytum"
   echo "table inet adytum {"
   echo "  chain guard {"
+  # Before anything is accepted: a resolver or a route of the cell's own that
+  # named link-local would open a cloud's metadata service. And no IPv6: Lima
+  # gives the cell none, and the rules below read IPv4 alone.
+  echo "    ip daddr { @METADATA@ } drop"
+  echo "    meta nfproto ipv6 drop"
   echo "    ip daddr { $hosts } tcp flags & (syn | ack) != syn accept"
   echo "    ip daddr { $resolvers } udp dport 53 accept"
   echo "    ip daddr $host udp sport 68 udp dport 67 accept"
   echo "    ip daddr { $hosts } drop"
   [ -n "$own" ] && echo "    ip daddr { $own } accept"
-  echo "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } drop"
+  echo "    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16 } drop"
   echo "  }"
   echo "  chain output {"
   echo "    type filter hook output priority 0; policy accept;"
@@ -581,7 +586,7 @@ mod tests {
     fn the_rest_of_the_hosts_network_is_closed_except_the_subnets_the_cell_is_on() {
         let script = open();
         let own = at(&script, "ip daddr { $own } accept");
-        let private = at(&script, "ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } drop");
+        let private = at(&script, "ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16 } drop");
         assert!(own < private);
         assert!(at(&script, "ip daddr { $hosts } drop") < own, "the host's address must not be rescued by the own-subnet rule");
     }
