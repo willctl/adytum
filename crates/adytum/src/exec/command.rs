@@ -201,18 +201,11 @@ pub(crate) fn resolve(cmd: &Command) -> Result<PathBuf, Error> {
 
 fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
     #[cfg(not(unix))]
-    {
-        true
-    }
+    let runs = true;
+    meta.is_file() && runs
 }
 
 /// Environment values may be secrets, so Debug names the variables only.
