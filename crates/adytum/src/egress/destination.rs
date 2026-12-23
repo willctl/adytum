@@ -31,7 +31,6 @@ const MODEL_HOSTS: &[&str] = &[
     "api.z.ai",
     "chatgpt.com",
     "claude.ai",
-    "generativelanguage.googleapis.com",
     "models.github.ai",
     "openrouter.ai",
     "router.huggingface.co",
@@ -123,7 +122,9 @@ impl Destination {
     /// Whether this is a model provider's API, as far as Adytum knows.
     pub fn is_model_api(&self) -> bool {
         let Host::Name(name) = &self.host else { return false };
-        let google = name == "aiplatform.googleapis.com" || name.ends_with("-aiplatform.googleapis.com") || name.ends_with(".aiplatform.googleapis.com");
+        // Google serves one API under several names, such as
+        // us-east5-aiplatform, aiplatform.us.rep and aiplatform.mtls.
+        let google = name.strip_suffix(".googleapis.com").is_some_and(|rest| rest.split('.').any(|l| l == "generativelanguage" || l == "aiplatform" || l.ends_with("-aiplatform")));
         let amazon =
             (name.starts_with("bedrock") || name.contains(".bedrock")) && (name.ends_with(".amazonaws.com") || name.ends_with(".api.aws") || name.ends_with(".amazonaws.com.cn"));
         google || amazon || MODEL_HOSTS.contains(&name.as_str()) || MODEL_SUFFIXES.iter().any(|s| name.ends_with(s))
@@ -243,6 +244,10 @@ mod tests {
             "generativelanguage.googleapis.com",
             "us-east5-aiplatform.googleapis.com",
             "aiplatform.googleapis.com",
+            "aiplatform.us.rep.googleapis.com",
+            "aiplatform.mtls.googleapis.com",
+            "us-east5-aiplatform.mtls.googleapis.com",
+            "generativelanguage.mtls.googleapis.com",
             "bedrock-runtime.us-east-1.amazonaws.com",
             "vpce-1.bedrock-runtime.us-east-1.vpce.amazonaws.com",
             "mine.openai.azure.com",
