@@ -168,6 +168,13 @@ fn strings(list: Option<&serde_json::Value>, name: impl Fn(&serde_json::Value) -
     }
 }
 
+/// Whether docker's network mode is the host's network. A container on
+/// another's network has whatever network that one has.
+fn own_or_host(mode: &str) -> Option<bool> {
+    let joined = mode.is_empty() || mode.starts_with("container:") || mode.starts_with("ns:");
+    (!joined).then_some(mode == "host")
+}
+
 /// What `docker inspect` says of a container, or `nerdctl inspect --mode
 /// native`, whose `Spec` is the OCI configuration runc or runsc was given.
 /// What neither says is left `None`.
@@ -177,12 +184,22 @@ pub fn parse_inspect(text: &str) -> Result<Outside, Error> {
     let [entry] = all.as_slice() else { return Err(bad(format!("it named {} containers", all.len()))) };
     if let Some(host) = entry.get("HostConfig").filter(|h| h.is_object()) {
         let options = strings(host.get("SecurityOpt"), serde_json::Value::as_str);
+        // docker lists what was added to its default set, and the set is gone
+        // only when ALL was dropped.
+        let dropped = strings(host.get("CapDrop"), serde_json::Value::as_str);
+        let added = strings(host.get("CapAdd"), serde_json::Value::as_str);
+        let capabilities = dropped.zip(added).map(|(dropped, mut added)| {
+            if !dropped.iter().any(|c| c.eq_ignore_ascii_case("ALL")) {
+                added.push("the-default-set".to_owned());
+            }
+            added
+        });
         return Ok(Outside {
             runtime: host.get("Runtime").and_then(serde_json::Value::as_str).map(str::to_owned),
             privileged: host.get("Privileged").and_then(serde_json::Value::as_bool),
             devices: strings(host.get("Devices"), |d| d.get("PathOnHost")?.as_str()),
-            capabilities: strings(host.get("CapAdd"), serde_json::Value::as_str),
-            host_network: host.get("NetworkMode").and_then(serde_json::Value::as_str).map(|m| m == "host"),
+            capabilities,
+            host_network: host.get("NetworkMode").and_then(serde_json::Value::as_str).and_then(own_or_host),
             no_new_privs: options.map(|o| o.iter().any(|s| matches!(s.as_str(), "no-new-privileges" | "no-new-privileges:true" | "no-new-privileges=true"))),
             monitor: None,
         });
@@ -191,18 +208,27 @@ pub fn parse_inspect(text: &str) -> Result<Outside, Error> {
     let at = |path: &str| spec.pointer(path);
     // A set that is not there is empty: the OCI configuration leaves it out.
     let sets = ["bounding", "effective", "permitted", "inheritable", "ambient"];
-    let mut held: Vec<String> = sets.iter().filter_map(|s| strings(at(&format!("/process/capabilities/{s}")), serde_json::Value::as_str)).flatten().collect();
-    held.sort();
-    held.dedup();
+    let listed = |path: &str, name: fn(&serde_json::Value) -> Option<&str>| at(path).map_or_else(|| Some(Vec::new()), |list| strings(Some(list), name));
+    let held: Option<Vec<Vec<String>>> = sets.iter().map(|s| listed(&format!("/process/capabilities/{s}"), serde_json::Value::as_str)).collect();
+    let held = held.map(|sets| {
+        let mut held = sets.concat();
+        held.sort();
+        held.dedup();
+        held
+    });
+    let network = |all: &Vec<serde_json::Value>| match all.iter().find(|n| n.get("type").and_then(serde_json::Value::as_str) == Some("network")) {
+        None => Some(true),
+        // One with a path was there before the container, and may be the host's.
+        Some(joined) if joined.get("path").is_some_and(|p| p.as_str() != Some("")) => None,
+        Some(_) => Some(false),
+    };
     Ok(Outside {
         runtime: entry.pointer("/Runtime/Name").and_then(serde_json::Value::as_str).map(str::to_owned),
         // Only a privileged container sees all of /proc: nothing is masked.
         privileged: at("/linux").map(|_| at("/linux/maskedPaths").and_then(serde_json::Value::as_array).is_none_or(Vec::is_empty)),
-        devices: at("/linux").map(|_| strings(at("/linux/devices"), |d| d.get("path")?.as_str()).unwrap_or_default()),
-        capabilities: at("/process").map(|_| held),
-        host_network: at("/linux/namespaces")
-            .and_then(serde_json::Value::as_array)
-            .map(|all| !all.iter().any(|n| n.get("type").and_then(serde_json::Value::as_str) == Some("network"))),
+        devices: at("/linux").and_then(|_| listed("/linux/devices", |d| d.get("path")?.as_str())),
+        capabilities: at("/process").and(held),
+        host_network: at("/linux/namespaces").and_then(serde_json::Value::as_array).and_then(network),
         no_new_privs: at("/process").map(|p| p.get("noNewPrivileges").and_then(serde_json::Value::as_bool).unwrap_or(false)),
         monitor: None,
     })
