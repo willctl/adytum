@@ -22,7 +22,6 @@ A cell is only as good as the versions its live tests ran on, so a pin that runs
 | `libnftables1` | 1.0.9-1build1 | 1.0.9-1ubuntu0.2 | The pinned file is the one Ubuntu 24.04 was released with, which its archive keeps. A file from the updates is deleted when the next one comes (1.0.9-1ubuntu0.1 is gone already), and WSL cells could not be made from that day. |
 | `nftables` | 1.0.9-1build1 | 1.0.9-1ubuntu0.2 | As `libnftables1`. The update fixes a crash and the loading of some interval sets on recent kernels. An open WSL cell's guard loads and lists the same with both on Linux 6.18. |
 | `debian:bookworm-slim` | 734a72b3d614 | 8fc23199a669 | An image only the live test `nest` uses, so it moves when that test next runs. |
-| `rusqlite` | 0.41.1 | 0.44.0 | A program can link one SQLite, and XenoNet, which uses this crate, is on 0.41. Both move together. |
 
 The guest kernel, `firecracker-kernel`, is the newest of its line, 6.1. Firecracker also supports 6.18 guests; that is a change to the driver to test, so the script does not suggest it.
 
