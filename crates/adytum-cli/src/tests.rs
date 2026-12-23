@@ -553,9 +553,45 @@ async fn a_cell_that_cannot_be_stopped_at_the_limit_is_an_error_that_says_what_m
     assert!(r.err.contains("may still run"), "{}", r.err);
 }
 
-/// A command that ends only when it is killed.
+/// A stream that is lost, or a command that writes too much, ends this
+/// machine's side alone: the command may go on past its limit.
+#[tokio::test]
+async fn a_command_lost_sight_of_before_its_limit_takes_its_cell_with_it() {
+    struct Broken;
+    impl tokio::io::AsyncRead for Broken {
+        fn poll_read(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, _: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::other("lost")))
+        }
+    }
+    for limited in [true, false] {
+        let rig = Rig::new(if limited { "limit-lost" } else { "no-limit-lost" });
+        assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+        assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+        rig.driver.on_stream(|_| Ok(adytum::exec::Duplex::from_parts(Box::new(Broken), Box::new(tokio::io::sink()), Box::new(Endless { killed: true, deaf: false, _held: None }))));
+        rig.give_input(b"x");
+        let r = rig.go(if limited { "exec --timeout 60 --json adytum-test-a -- id" } else { "exec --json adytum-test-a -- id" }).await;
+        assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some("io")), "{}", r.out);
+        let left = if limited { CellState::Stopped } else { CellState::Running };
+        assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(left));
+    }
+}
+
+/// What never started has nothing to end.
+#[tokio::test]
+async fn a_command_refused_before_it_starts_leaves_its_cell_running() {
+    let rig = Rig::new("limit-refused");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    rig.driver.on_stream(|_| Err(adytum::Error::Unsupported { what: "a command with no program".to_owned() }));
+    rig.give_input(b"x");
+    assert_eq!(rig.go("exec --timeout 5 adytum-test-a -- id").await.code, 1);
+    assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(CellState::Running));
+}
+
+/// A command that ends only when it is killed, or not even then.
 struct Endless {
     killed: bool,
+    deaf: bool,
     _held: Option<tokio::io::DuplexStream>,
 }
 
@@ -568,7 +604,7 @@ impl adytum::exec::DuplexControl for Endless {
         Self: 'a,
     {
         Box::pin(async move {
-            if !self.killed {
+            if !self.killed || self.deaf {
                 std::future::pending::<()>().await;
             }
             Ok(adytum::exec::Output::default())
@@ -581,12 +617,12 @@ impl adytum::exec::DuplexControl for Endless {
 }
 
 /// With input that is not a terminal the command runs on a stream, which
-/// has a clock of its own: one that writes nothing, and one that closes its
-/// output and goes on.
+/// has a clock of its own: one that writes nothing, one that closes its
+/// output and goes on, and one whose end is never seen even once killed.
 #[tokio::test]
 async fn a_command_on_a_stream_is_held_to_its_limit_from_its_start() {
-    for closes_output in [false, true] {
-        let rig = Rig::new(if closes_output { "limit-closed" } else { "limit-silent" });
+    for (dir, closes_output, deaf) in [("limit-silent", false, false), ("limit-closed", true, false), ("limit-deaf", false, true)] {
+        let rig = Rig::new(dir);
         assert_eq!(rig.go("create adytum-test-a").await.code, 0);
         assert_eq!(rig.go("start adytum-test-a").await.code, 0);
         rig.driver.on_stream(move |_| {
@@ -594,11 +630,11 @@ async fn a_command_on_a_stream_is_held_to_its_limit_from_its_start() {
             let (read, write) = tokio::io::split(ours);
             // Held open, the far end is a command that writes nothing.
             let held = if closes_output { None } else { Some(theirs) };
-            Ok(adytum::exec::Duplex::from_parts(Box::new(read), Box::new(write), Box::new(Endless { killed: false, _held: held })))
+            Ok(adytum::exec::Duplex::from_parts(Box::new(read), Box::new(write), Box::new(Endless { killed: false, deaf, _held: held })))
         });
         rig.give_input(b"x");
         let started = std::time::Instant::now();
-        let r = rig.go("exec --timeout 1 adytum-test-a -- sleep 60").await;
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), rig.go("exec --timeout 1 adytum-test-a -- sleep 60")).await.expect("held to its limit");
         assert_eq!(r.code, 1, "{}", r.err);
         assert!(r.err.contains("past its limit of 1 s"), "{}", r.err);
         assert!(started.elapsed() < std::time::Duration::from_secs(20));

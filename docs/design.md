@@ -171,11 +171,13 @@ What bounds a cell, and what enforces it:
 - A container's root file system stays writable. Its commands run as uid 1000 with no capabilities, so they write only what the image lets that user write, but `adytum cp --owner` and `adytum exec --root` put files anywhere in it, which `--read-only` would end.
 - No spec can ask for a privileged container, a capability, a device, or a namespace of its host's.
 
-`adytum exec --timeout S` bounds a command from its start, whatever it does with its input and output. When the time is up, Adytum stops the cell, with every cell inside it, because a program the command started may have left its process group, and only a stop ends every one. The exit code is 1, and `--json` says `"timed_out": true`. Nothing starts the cell or the command again. If the stop fails, that is the error, and it says that what the command started may still run. A limit that is not a whole number of seconds above 0 is a wrong command line, so nothing runs. With `--detach` the limit is the unit's `RuntimeMaxSec`: systemd, in the guest, ends that unit's processes alone.
+`adytum exec --timeout S` bounds a command from its start, whatever it does with its input and output. When the time is up, Adytum stops the cell, with every cell inside it, because a program the command started may have left its process group, and only a stop ends every one. The exit code is 1, and `--json` says `"timed_out": true`. Nothing starts the cell or the command again. A command that Adytum loses sight of before its limit, because it wrote more than Adytum keeps or its stream broke, stops the cell too, since nobody would be left to keep the limit. If the stop fails, that is the error, and it says that what the command started may still run. A limit that is not a whole number of seconds above 0 is a wrong command line, so nothing runs. With `--detach` the limit is the unit's `RuntimeMaxSec`: systemd, in the guest, ends that unit's processes alone.
 
 What a time limit cannot promise:
 
 - `adytum` keeps the limit itself, so it does not hold once `adytum` is killed. In a Lima cell a `timeout` that runs as root in the guest then ends the command and its process group within a second of the limit, where the command's input was not forwarded; a detached unit's limit is systemd's own.
+- The limit is on the command, not on what it leaves behind: when a command ends in time, the cell stays up, and a program it left in the background goes on.
+- Adytum writes a command's output as it comes when its input is forwarded, and waits for whoever reads it: while that reader stops reading, the limit is not looked at.
 - A Firecracker cell is asked to power off first, so a command may go on for up to 60 seconds more; a container has docker's 10 seconds.
 - A command in a process cell needs no start, so a new one can run in a cell that a limit stopped.
 - There is no limit on how long a cell itself runs.

@@ -344,17 +344,26 @@ async fn exec(ctx: &Context, name: &str, argv: &[String], root: bool, limit: Opt
     let session = Session::open(ctx, err).await?;
     let driver = session.cells.driver_of(&name)?;
     let input = ctx.input.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    let output = match input {
-        Some(input) => forward(&*driver, &name, argv, root, limit, input, if json { None } else { Some((&mut *out, &mut *err)) }).await?,
-        None => driver.exec(&name, argv, ExecOpts { root, deadline: limit, ..ExecOpts::default() }).await?,
+    let ran = match input {
+        Some(input) => forward(&*driver, &name, argv, root, limit, input, if json { None } else { Some((&mut *out, &mut *err)) }).await,
+        None => driver.exec(&name, argv, ExecOpts { root, deadline: limit, ..ExecOpts::default() }).await,
     };
-    let over = limit.filter(|_| output.timed_out);
-    if over.is_some() {
+    let why = match &ran {
+        Ok(output) if output.timed_out => Some("ran past its limit"),
+        Err(e) if lost(e) => Some("was lost sight of before its limit"),
+        _ => None,
+    };
+    if let (Some(why), Some(_)) = (why, limit) {
         if let Err(e) = session.cells.stop(&name).await {
-            let _ = writeln!(err, "adytum: the command ran past its limit, and {name} could not be stopped, so what the command started may still run.");
+            let _ = writeln!(err, "adytum: the command {why}, and {name} could not be stopped, so what the command started may still run.");
             return Err(e.into());
         }
+        if ran.is_err() {
+            let _ = writeln!(err, "adytum: the command {why}, so {name} was stopped, with everything that ran in it.");
+        }
     }
+    let output = ran?;
+    let over = limit.filter(|_| output.timed_out);
     let exit = match (output.success(), output.status) {
         (true, _) => 0,
         (false, Some(code)) if code != 0 => code,
@@ -378,6 +387,13 @@ async fn exec(ctx: &Context, name: &str, argv: &[String], root: bool, limit: Opt
     Ok(Done { json: json!({}), text: String::new(), exit })
 }
 
+/// Whether `e` ended only this machine's side of a command, as when its
+/// output was too much or its stream broke: nobody would be left to keep its
+/// limit. Any other error came before the command started.
+fn lost(e: &adytum::Error) -> bool {
+    matches!(e, adytum::Error::Tool { status: None, .. } | adytum::Error::Child { .. } | adytum::Error::Io { .. })
+}
+
 /// Runs `argv` on a stream: `input` goes to its stdin, and its stdout and
 /// stderr go to `shown` as they come, or into the returned output when
 /// `shown` is `None`. `limit` counts from the start, whatever the command
@@ -390,7 +406,10 @@ async fn forward(
     limit: Option<Duration>,
     mut input: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     shown: Option<(&mut dyn Write, &mut dyn Write)>,
-) -> Result<adytum::exec::Output, Failure> {
+) -> Result<adytum::exec::Output, adytum::Error> {
+    /// For a command that was killed to be seen to end; the stop of its cell
+    /// waits for no more.
+    const END: Duration = Duration::from_secs(5);
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let started = tokio::time::Instant::now();
     let mut duplex = driver.stream(name, argv, ExecOpts { root, ..ExecOpts::default() }).await?;
@@ -451,12 +470,13 @@ async fn forward(
         }
     };
     let mut duplex = from.unsplit(to);
-    if timed_out {
-        duplex.kill();
-    }
     // A command may close its output and go on.
-    let left = limit.filter(|_| !timed_out).map(|limit| limit.saturating_sub(started.elapsed()));
+    let left = limit.map(|limit| limit.saturating_sub(started.elapsed()));
     let mut output = match left {
+        _ if timed_out => {
+            duplex.kill();
+            tokio::time::timeout(END, duplex.finish()).await.ok().and_then(Result::ok).unwrap_or_default()
+        }
         Some(left) => tokio::time::timeout(left, duplex.finish()).await.unwrap_or_else(|_| {
             timed_out = true;
             Ok(adytum::exec::Output::default())
