@@ -72,6 +72,10 @@ const GUEST_ADDRESS: &str = "172.16.0.2";
 const GUEST_MAC: &str = "06:00:AC:10:00:02";
 /// The veth in the cell's namespace; its peer is `adyfc<n>`.
 const VETH: &str = "fc0";
+/// What Firecracker itself may use beside its guest's memory.
+const VMM_MEMORY_MIB: u32 = 256;
+/// More than a thread for each of 32 vCPUs and Firecracker's own few.
+const VMM_TASKS: u32 = 128;
 /// How many open cells one Lima cell can hold: a /30 each in 10.209/16.
 const NETS: u16 = 16384;
 
@@ -143,6 +147,22 @@ pub fn parse_records(text: &str) -> Vec<Record> {
         }
     }
     out
+}
+
+/// What a started cell's unit may use, read from its configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    pub cpus: u8,
+    pub memory_mib: u32,
+}
+
+/// The sizes in a cell's `config.json`, or `None` when either is missing, 0
+/// or not a number: such a cell is not started, rather than started with no
+/// limit.
+pub fn parse_bounds(config: &str) -> Option<Bounds> {
+    let config: serde_json::Value = serde_json::from_str(config).ok()?;
+    let size = |key: &str| config.get("machine-config")?.get(key)?.as_u64().filter(|n| *n > 0);
+    Some(Bounds { cpus: size("vcpu_count")?.try_into().ok()?, memory_mib: size("mem_size_mib")?.try_into().ok()? })
 }
 
 /// The cells whose units run, from `systemctl list-units --plain
@@ -363,13 +383,27 @@ impl Firecracker {
     /// The jailer in a transient unit: it chroots, makes a PID namespace,
     /// joins the cell's network namespace, drops to [`VMM_ID`] and starts
     /// Firecracker, whose PID it writes for systemd.
-    fn launch(name: &CellName) -> Command {
+    ///
+    /// The unit holds the whole monitor to the cell's size: the guest's
+    /// memory and some for Firecracker, no swap, and one CPU more than the
+    /// guest has. The jailer makes no cgroup of its own unless it is asked
+    /// to, so Firecracker stays in the unit's. Its built-in seccomp filter
+    /// is on, since nothing here turns it off.
+    fn launch(name: &CellName, bounds: Bounds) -> Command {
         let jail = jail(name);
+        let limits = [
+            "NoNewPrivileges=yes".to_owned(),
+            format!("MemoryMax={}M", bounds.memory_mib.saturating_add(VMM_MEMORY_MIB)),
+            "MemorySwapMax=0".to_owned(),
+            format!("TasksMax={VMM_TASKS}"),
+            format!("CPUQuota={}%", (u32::from(bounds.cpus) + 1) * 100),
+        ];
         tool("systemd-run")
             .args(["--quiet", "--collect", "--unit"])
             .arg(unit(name))
             .args(["-p", "Type=forking", "-p"])
             .arg(format!("PIDFile={jail}/firecracker.pid"))
+            .args(limits.iter().flat_map(|limit| ["-p", limit.as_str()]))
             .args(["-p", "StandardOutput=null", "--", &format!("{LIB}/jailer"), "--id", name.as_str(), "--exec-file", &format!("{LIB}/firecracker")])
             .args(["--uid", &VMM_ID.to_string(), "--gid", &VMM_ID.to_string(), "--chroot-base-dir", JAILS, "--netns", &format!("/var/run/netns/{name}"), "--new-pid-ns"])
             .args(["--", "--config-file", "/config.json", "--no-api"])
@@ -437,11 +471,14 @@ impl Driver for Firecracker {
         if self.is_running(name).await? {
             return Ok(());
         }
+        let config = self.run_ok(tool("cat").arg("--").arg(format!("{}/config.json", dir(name))), "read a cell's sizes").await?;
+        let bounds = parse_bounds(&config.stdout_lossy())
+            .ok_or_else(|| Error::Unsupported { what: format!("starting {name}: its configuration does not say its CPUs and memory, so they could not be limited") })?;
         self.teardown(name).await?;
         let made = async {
             self.network_up(name, record.net).await?;
             self.make_jail(name).await?;
-            self.run_ok(Firecracker::launch(name), "the jailer").await.map(drop)
+            self.run_ok(Firecracker::launch(name, bounds), "the jailer").await.map(drop)
         };
         let failed = match made.await {
             Ok(()) => match self.wait_for_agent(name).await {
