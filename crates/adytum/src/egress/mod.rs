@@ -63,13 +63,19 @@ pub fn carry_argv(port: u16) -> Vec<String> {
     ["python3", "-I", "-c", CARRY].iter().map(|a| (*a).to_owned()).chain([port.to_string()]).collect()
 }
 
+/// The last of what the program said on stderr, and the task that reads it.
+struct Heard {
+    said: Arc<Mutex<Vec<u8>>>,
+    task: JoinHandle<()>,
+}
+
 /// Reads the program's stderr until it ends and keeps the last of it.
 /// Anything in the cell that runs as the same user can write there, and what
 /// nobody reads is held in this machine's memory, whole.
-fn listen(stream: &mut Duplex) -> Option<(Arc<Mutex<Vec<u8>>>, JoinHandle<()>)> {
+fn listen(stream: &mut Duplex) -> Option<Heard> {
     let mut chunks = stream.take_stderr()?;
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let keep = heard.clone();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let keep = said.clone();
     let task = tokio::spawn(async move {
         while let Some(chunk) = chunks.recv().await {
             let mut kept = keep.lock().unwrap_or_else(PoisonError::into_inner);
@@ -78,20 +84,20 @@ fn listen(stream: &mut Duplex) -> Option<(Arc<Mutex<Vec<u8>>>, JoinHandle<()>)> 
             kept.drain(..over);
         }
     });
-    Some((heard, task))
+    Some(Heard { said, task })
 }
 
 /// Why the program did not listen. It may still run, so it is not waited for
 /// long; its stream takes it along.
-async fn did_not_listen(stream: Duplex, heard: Option<(Arc<Mutex<Vec<u8>>>, JoinHandle<()>)>) -> Error {
+async fn did_not_listen(stream: Duplex, heard: Option<Heard>) -> Error {
     let (status, mut stderr) = match tokio::time::timeout(END_WAIT, stream.finish()).await {
         Ok(Ok(out)) => (out.status, out.stderr),
         Ok(Err(e)) => return e,
         Err(_) => (None, Vec::new()),
     };
-    if let Some((heard, task)) = heard {
+    if let Some(Heard { said, task }) = heard {
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
-        stderr.extend_from_slice(&heard.lock().unwrap_or_else(PoisonError::into_inner));
+        stderr.extend_from_slice(&said.lock().unwrap_or_else(PoisonError::into_inner));
     }
     let said = tail(&String::from_utf8_lossy(&stderr));
     let stderr = if said.is_empty() { "It did not start listening; the cell needs python3.".to_owned() } else { said };
