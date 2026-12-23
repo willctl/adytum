@@ -95,9 +95,11 @@ async fn a_folder_is_removed_only_when_it_carries_the_recorded_id() {
     let runner = host(OTHER, false, IN_CELL);
     assert!(matches!(in_cell(&runner).remove(&name(), &ID).await, Err(Error::NotFound { .. })));
     assert!(!runner.calls().iter().any(|c| c.argv[0] == "rm"), "someone else's folder is left alone");
+    assert!(!runner.calls().iter().any(|c| c.argv[0] == "pkill"), "and what runs in it");
     let runner = host(ID, false, IN_CELL);
     in_cell(&runner).remove(&name(), &ID).await.unwrap();
     let calls = runner.argv();
+    assert!(calls.iter().any(|a| a[0] == "pkill"), "a command may run in a cell marked stopped, and none outlives its cell: {calls:#?}");
     assert_eq!(calls.last().unwrap(), &strs(&["rm", "-rf", "--", &format!("{IN_CELL}/adytum-test-p")]));
 }
 
@@ -173,4 +175,69 @@ async fn a_bubblewrap_copy_is_written_by_its_owner_inside_the_sandbox() {
     assert!(dd.windows(2).any(|w| w == strs(&["--uid", "0"]).as_slice()), "{dd:?}");
     assert_eq!(dd[dd.len() - 5..], strs(&["--", "dd", "of=/tmp/x", "bs=1M", "status=none"]));
     let _ = std::fs::remove_file(Path::new(&file));
+}
+
+/// Marking the cell stopped is not enough: a command may still run in it.
+#[tokio::test]
+async fn stopping_a_cell_ends_the_commands_that_run_in_it_before_it_is_marked_stopped() {
+    let runner = host(ID, true, IN_CELL);
+    in_cell(&runner).stop(&name()).await.unwrap();
+    let argv = runner.argv();
+    let kill = argv.iter().position(|a| a[0] == "pkill").unwrap();
+    let mark = argv.iter().position(|a| a == &strs(&["rm", "-f", "--", &format!("{IN_CELL}/adytum-test-p/running")])).unwrap();
+    assert!(kill < mark, "{argv:#?}");
+    assert_eq!(argv[kill], strs(&["pkill", "--signal", "KILL", "--full", "--", &format!("^([^ ]*/)?bwrap --unshare-user .* --bind {IN_CELL}/adytum-test-p/home /home/cell ")]));
+}
+
+#[tokio::test]
+async fn a_stop_that_cannot_end_what_runs_fails_and_leaves_the_cell_marked_running() {
+    let runner = Arc::new(FakeRunner::new(|call: &Call| match call.argv[0].as_str() {
+        "find" => ok(&format!("{IN_CELL}/adytum-test-p/id:{ID}\n{IN_CELL}/adytum-test-p/running:1\n")),
+        "pkill" => adytum::testing::failed(3, "pkill: no memory"),
+        _ => ok(""),
+    }));
+    assert!(matches!(in_cell(&runner).stop(&name()).await, Err(Error::Tool { .. })));
+    assert!(matches!(in_cell(&runner).remove(&name(), &ID).await, Err(Error::Tool { .. })), "nor is it removed under them");
+    assert!(!runner.argv().iter().any(|a| a[0] == "rm"), "{:#?}", runner.argv());
+}
+
+/// The real `pkill`, on shells that only carry a bwrap line's words: the
+/// cell's own goes, and its neighbour's stays. The folder's name holds what
+/// a pattern would read as its own signs, `\'` among them once it is
+/// escaped, and a letter pkill shows as question marks without a locale.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_ends_only_its_own_cells_commands() {
+    use std::os::unix::process::CommandExt as _;
+    let root = std::env::temp_dir().join(format!("adytum.stop+o'brié(1)-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let there = root.to_string_lossy().into_owned();
+    let stand_in = |cell: &str| {
+        std::fs::create_dir_all(root.join(cell)).unwrap();
+        std::fs::write(root.join(cell).join("id"), format!("{ID}\n")).unwrap();
+        std::fs::write(root.join(cell).join("running"), "1\n").unwrap();
+        std::process::Command::new("/bin/sh")
+            .arg0("/usr/bin/bwrap --unshare-user")
+            .args(["-c", "read held", "--bind", &format!("{there}/{cell}/home"), "/home/cell", "--"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (mut own, mut neighbour) = (stand_in("adytum-test-p"), stand_in("adytum-test-p2"));
+    let stopped = Bubblewrap::system(&root).unwrap().stop(&name()).await;
+    let mut ended = own.try_wait().unwrap();
+    for _ in 0..50 {
+        if ended.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            ended = own.try_wait().unwrap();
+        }
+    }
+    let left = neighbour.try_wait();
+    let _ = (own.kill(), own.wait(), neighbour.kill(), neighbour.wait());
+    let marked = root.join("adytum-test-p/running").exists();
+    let _ = std::fs::remove_dir_all(&root);
+    stopped.unwrap();
+    assert_eq!(ended.and_then(|e| std::os::unix::process::ExitStatusExt::signal(&e)), Some(9), "ended by the stop, before the test's own clean-up");
+    assert!(!marked, "marked stopped");
+    assert!(left.unwrap().is_none(), "another cell's command goes on");
 }

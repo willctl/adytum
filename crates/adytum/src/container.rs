@@ -229,6 +229,9 @@ impl Driver for Oci {
             .arg("--cpus")
             .arg(spec.resources.cpus.to_string())
             .arg("--memory")
+            .arg(format!("{}m", spec.resources.memory_mib))
+            // Memory and swap together: without it docker adds as much swap again.
+            .arg("--memory-swap")
             .arg(format!("{}m", spec.resources.memory_mib));
         if options.runtime == Runtime::Gvisor {
             cmd = cmd.args(["--runtime", self.gvisor]);

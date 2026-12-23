@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 /// No sudo and no password, so a program in the cell cannot lift the
 /// guest's firewall. Lima's admin user, which has sudo, is only the way in.
 pub(crate) const EXEC_USER: &str = "cell";
@@ -15,6 +17,18 @@ pub(crate) fn as_root(argv: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = ["sudo", "-n", "--"].iter().map(|a| (*a).to_owned()).collect();
     out.extend(argv);
     out
+}
+
+/// `argv`, killed with its process group `limit` after it starts, by a
+/// `timeout` that runs as root, so the cell's user can neither stop nor
+/// pause it. Killing `limactl shell` alone leaves the command running in the
+/// guest. It comes up to a second after the caller's own deadline, so the
+/// caller is the one that says the command ran out of time.
+pub(crate) fn within(limit: Duration, argv: Vec<String>) -> Vec<String> {
+    let seconds = limit.as_secs().saturating_add(1).to_string();
+    let mut out = vec!["timeout".to_owned(), "--signal=KILL".to_owned(), seconds];
+    out.extend(argv);
+    as_root(out)
 }
 
 /// Runs as root at every boot, before `limactl start` returns: it makes the

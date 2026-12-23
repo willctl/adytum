@@ -23,6 +23,10 @@ pub enum RefusalCode {
     TooDeep,
     CloneHost,
     ChildTooBig,
+    /// A size of 0, which docker reads as no limit at all.
+    NoLimit,
+    /// More than the cell's backend can give one cell.
+    CellTooBig,
     RuncSealed,
     OpenContainerHere,
     CloneSourceMissing,
@@ -55,6 +59,8 @@ impl RefusalCode {
             Self::TooDeep => "too_deep",
             Self::CloneHost => "clone_host",
             Self::ChildTooBig => "child_too_big",
+            Self::NoLimit => "no_limit",
+            Self::CellTooBig => "cell_too_big",
             Self::RuncSealed => "runc_sealed",
             Self::OpenContainerHere => "open_container_here",
             Self::CloneSourceMissing => "clone_source_missing",
@@ -113,6 +119,8 @@ mod tests {
             (RefusalCode::TooDeep, "too_deep"),
             (RefusalCode::CloneHost, "clone_host"),
             (RefusalCode::ChildTooBig, "child_too_big"),
+            (RefusalCode::NoLimit, "no_limit"),
+            (RefusalCode::CellTooBig, "cell_too_big"),
             (RefusalCode::RuncSealed, "runc_sealed"),
             (RefusalCode::OpenContainerHere, "open_container_here"),
             (RefusalCode::CloneSourceMissing, "clone_source_missing"),

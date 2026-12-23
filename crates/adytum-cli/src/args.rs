@@ -111,6 +111,8 @@ pub enum Command {
         argv: Vec<String>,
         root: bool,
         detach: bool,
+        /// Seconds from the start; then the cell is stopped.
+        limit_s: Option<u32>,
     },
     View {
         name: String,
@@ -207,11 +209,15 @@ Usage:
   adytum clone <from> <to> [--wall wall_x] [--port host:guest]...
                                          (<from> must be stopped; the copy
                                           keeps its wall unless you give one)
-  adytum exec [--root] [--detach] <name> -- <command> [args...]
+  adytum exec [--root] [--detach] [--timeout S] <name> -- <command> [args...]
                                          (stdin that is not a terminal goes to
                                           the command; exits with its code;
                                           --detach starts it as a systemd unit
-                                          in a Lima cell and returns)
+                                          in a Lima cell and returns;
+                                          --timeout stops the cell, and all
+                                          that runs in it, if the command is
+                                          still running after S seconds; with
+                                          --detach it ends that unit alone)
   adytum cp [--owner user] <source> <destination>
                                          (one side is <name>:<path>; an absolute
                                           path, or one under the cell's home in
@@ -530,14 +536,24 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
             Command::Doctor
         }
         "exec" => {
-            if raw.switches.iter().any(|s| s != "root" && s != "detach") || !raw.values.is_empty() {
-                return Err(Usage::new("`adytum exec` does not take that option.", "Write adytum exec [--root] [--detach] <name> -- <command> [args...]."));
+            const SHAPE: &str = "Write adytum exec [--root] [--detach] [--timeout S] <name> -- <command> [args...].";
+            if raw.switches.iter().any(|s| s != "root" && s != "detach") || raw.values.iter().any(|(f, _)| f != "timeout") {
+                return Err(Usage::new("`adytum exec` does not take that option.", SHAPE));
+            }
+            // A limit that cannot be read is an error, never no limit.
+            let limit_s = match raw.values.as_slice() {
+                [] => None,
+                [(flag, value)] => Some(number::<u32>(flag, value)?),
+                _ => return Err(Usage::new("`adytum exec` takes --timeout once.", SHAPE)),
+            };
+            if limit_s == Some(0) {
+                return Err(Usage::new("--timeout 0 would give the command no time.", "Give --timeout at least 1 second, or leave it out for no limit."));
             }
             let name = one_name("exec", &raw)?;
             let root = raw.switches.iter().any(|s| s == "root");
             let detach = raw.switches.iter().any(|s| s == "detach");
             match raw.rest {
-                Some(argv) if !argv.is_empty() => Command::Exec { name, argv, root, detach },
+                Some(argv) if !argv.is_empty() => Command::Exec { name, argv, root, detach, limit_s },
                 _ => return Err(Usage::new("`adytum exec` needs a command after --.", "Write adytum exec <name> -- <command> [args...].")),
             }
         }
@@ -610,7 +626,10 @@ mod tests {
         let tokens: Vec<String> = ["exec", "adytum-a", "--json", "--", "echo", "--json", "$(x)", "a b"].iter().map(|s| (*s).to_owned()).collect();
         let parsed = parse(&tokens).unwrap();
         assert!(parsed.json);
-        assert_eq!(parsed.command, Command::Exec { name: "adytum-a".into(), argv: vec!["echo".into(), "--json".into(), "$(x)".into(), "a b".into()], root: false, detach: false });
+        assert_eq!(
+            parsed.command,
+            Command::Exec { name: "adytum-a".into(), argv: vec!["echo".into(), "--json".into(), "$(x)".into(), "a b".into()], root: false, detach: false, limit_s: None }
+        );
         // --json after the dashes belongs to the command, not to adytum.
         assert!(!wants_json(&["exec".into(), "a".into(), "--".into(), "--json".into()]));
     }
@@ -628,6 +647,11 @@ mod tests {
             "cp --wall wall_x ./a adytum-a:/a",
             "ls extra",
             "create adytum-a --cpus many",
+            "exec --timeout soon adytum-a -- true",
+            "exec --timeout 0 adytum-a -- true",
+            "exec --timeout -1 adytum-a -- true",
+            "exec --timeout 5 --timeout 50 adytum-a -- true",
+            "exec --seconds 5 adytum-a -- true",
             "create adytum-a --disk lots",
             "create adytum-a --port 8080",
             "create adytum-a --port 99999:80",
@@ -708,6 +732,8 @@ mod tests {
         assert_eq!(p("browser adytum-a tabs").unwrap().command, Command::Browser { name: "adytum-a".into(), action: "tabs".into(), args: None, shared: false, timeout_s: 30 });
         let Command::Exec { detach, root, .. } = p("exec --detach adytum-a -- sleep 9").unwrap().command else { panic!("not exec") };
         assert!(detach && !root);
+        let Command::Exec { limit_s, .. } = p("exec --timeout 90 adytum-a -- sleep 9").unwrap().command else { panic!("not exec") };
+        assert_eq!(limit_s, Some(90));
     }
 
     #[test]
