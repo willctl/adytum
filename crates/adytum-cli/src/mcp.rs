@@ -64,6 +64,8 @@ fn tools() -> Vec<Value> {
         { "name": "get_file", "description": "Copy a file out of the cell's ~/Downloads to this machine.",
           "inputSchema": object(json!({ "name": { "type": "string" }, "to": { "type": "string", "description": "absolute path of a folder or file on this machine" } }), &["name", "to"]) },
         { "name": "status", "description": "Whether the owner is viewing the screen now.", "inputSchema": object(json!({}), &[]) },
+        { "name": "verify", "description": "Test the cell's wall from inside and outside: its kernel, the host's files, egress, container sockets, credentials (names only) and privileges. Answers {ok, checks}, each check with pass, fail or not_applicable and what was seen; one that could not be made is a fail with checked false.",
+          "inputSchema": object(json!({}), &[]) },
         { "name": "handoff", "description": "Give the screen to the owner, for a sign-in, a password, a code or a choice that is theirs: opens the view on their Mac and waits until they close it. Tell them what to do first.",
           "inputSchema": object(json!({ "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 120 } }), &[]) }
     ])
@@ -261,6 +263,10 @@ impl Server {
                 let text = if viewers == 0 { "No one is viewing the screen." } else { "The owner is viewing the screen: input is refused unless shared." };
                 Ok(json!({ "content": [{ "type": "text", "text": text }] }))
             }
+            "verify" => {
+                let found = self.session.cells.verify(&self.name).await.map_err(|e| said(&e))?;
+                Ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string(&found).unwrap_or_default() }], "isError": !found.ok }))
+            }
             browser if browser.starts_with("browser_") => self.browser(&browser["browser_".len()..], args).await,
             "handoff" => self.handoff(Duration::from_secs(60 * u64::from(a.number_or("timeout_minutes", 30)?))).await,
             other => Err(format!("There is no tool named {other}.")),
@@ -396,7 +402,46 @@ pub(crate) async fn serve(ctx: &Context, name: &str, err: &mut dyn Write) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use std::sync::Arc;
+
+    use adytum::testing::{ok, FakeDriver};
+    use adytum::Driver as _;
+    use serde_json::{json, Value};
+
+    use super::{base64, Server};
+    use crate::commands::{desktop_of, Session};
+    use crate::Context;
+
+    #[tokio::test]
+    async fn verify_is_a_tool_whose_failure_is_an_error_to_the_agent() -> Result<(), Box<dyn std::error::Error>> {
+        let home = std::env::temp_dir().join(format!("adytum-mcp-verify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let driver = Arc::new(FakeDriver::new());
+        let ctx = Context { drivers: driver.clone(), home: home.clone(), input: std::sync::Mutex::new(None) };
+        let mut err = Vec::new();
+        for line in ["create adytum-test-d --desktop", "start adytum-test-d"] {
+            let tokens: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert_eq!(crate::run(&tokens, &ctx, &mut Vec::new(), &mut err).await, 0);
+        }
+        driver.on_exec(|_| ok(""));
+        let name: adytum::CellName = "adytum-test-d".parse()?;
+        let Ok(session) = Session::open(&ctx, &mut err).await else { return Err("no session".into()) };
+        let Ok(desktop) = desktop_of(&session, &name).await else { return Err("no desktop".into()) };
+        let server = Server { desktop, session, name: name.clone() };
+        let ask = json!({ "id": 1, "method": "tools/call", "params": { "name": "verify" } });
+        let reply = server.answer(&ask).await.ok_or("no reply")?;
+        assert_eq!(reply["result"]["isError"], true);
+        let found: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().ok_or("no text")?)?;
+        assert_eq!((found["ok"].as_bool(), found["name"].as_str()), (Some(false), Some("adytum-test-d")));
+        driver.stop(&name).await?;
+        let reply = server.answer(&ask).await.ok_or("no reply")?;
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(reply["result"]["content"][0]["text"].as_str().is_some_and(|t| t.contains("is not running")), "{reply}");
+        let listed = server.answer(&json!({ "id": 2, "method": "tools/list" })).await.ok_or("no reply")?;
+        assert!(listed["result"]["tools"].as_array().is_some_and(|all| all.iter().any(|t| t["name"] == "verify")));
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
 
     #[test]
     fn base64_matches_the_standard() {

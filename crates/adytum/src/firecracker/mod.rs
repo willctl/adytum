@@ -35,6 +35,7 @@ use async_trait::async_trait;
 use crate::copy::{self, Channel};
 use crate::exec::{Command, Duplex, Output, Runner, SystemRunner};
 use crate::process::{failure, tool};
+use crate::verify::{Monitor, Outside};
 use crate::{check_command, check_guest_path, CellId, CellName, CellSpec, CellState, Driver, Error, ExecOpts, GuestUser, Kind, Listed};
 
 /// The Firecracker version the driver speaks and the live tests pass on.
@@ -180,6 +181,23 @@ pub fn config(spec: &CellSpec) -> String {
         value["network-interfaces"] = serde_json::json!([{ "iface_id": "eth0", "guest_mac": GUEST_MAC, "host_dev_name": TAP }]);
     }
     format!("{value:#}\n")
+}
+
+/// `/proc/<pid>/status` and `cgroup` of a cell's Firecracker, its mount and
+/// network namespaces followed by the Lima cell's, and its root folder's names.
+pub fn parse_monitor(name: &CellName, status: &str, cgroup: &str, spaces: &str, root: &str) -> Monitor {
+    let field = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u32>().ok());
+    let spaces: Vec<&str> = spaces.lines().map(str::trim).collect();
+    let differ = |its: usize, theirs: usize| (spaces.len() == 4).then(|| spaces[its] != spaces[theirs]);
+    Monitor {
+        uid: field("Uid"),
+        seccomp: field("Seccomp"),
+        no_new_privs: field("NoNewPrivs"),
+        root: root.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect(),
+        own_mounts: differ(0, 2),
+        own_network: differ(1, 3),
+        own_cgroup: (!cgroup.trim().is_empty()).then(|| cgroup.lines().any(|l| l.split('/').any(|part| part == unit(name)))),
+    }
 }
 
 fn unit(name: &CellName) -> String {
@@ -375,6 +393,20 @@ impl Firecracker {
             .args(["--", "--config-file", "/config.json", "--no-api"])
     }
 
+    /// The Firecracker process of a running cell, whose PID systemd holds, as
+    /// the Lima cell's root sees it.
+    async fn monitor(&self, name: &CellName) -> Result<Monitor, Error> {
+        let shown = self.run_ok(tool("systemctl").args(["show", "--property=MainPID", "--value"]).arg(unit(name)), "systemctl show").await?;
+        let pid = shown.stdout_lossy().trim().parse::<u32>().ok().filter(|p| *p > 1);
+        let pid = pid.ok_or_else(|| Error::Tool { what: "systemctl show".to_owned(), status: shown.status, stderr: "it named no process for the cell".to_owned() })?;
+        let read = |cmd: Command| async move { Ok::<String, Error>(self.run_ok(cmd, "read Firecracker's process").await?.stdout_lossy()) };
+        let status = read(tool("cat").arg(format!("/proc/{pid}/status"))).await?;
+        let cgroup = read(tool("cat").arg(format!("/proc/{pid}/cgroup"))).await?;
+        let spaces = read(tool("readlink").args([format!("/proc/{pid}/ns/mnt"), format!("/proc/{pid}/ns/net"), "/proc/1/ns/mnt".to_owned(), "/proc/1/ns/net".to_owned()])).await?;
+        let root = read(tool("ls").arg("-A").arg(format!("/proc/{pid}/root/"))).await?;
+        Ok(parse_monitor(name, &status, &cgroup, &spaces, &root))
+    }
+
     /// Until the agent answers, or the unit ends, or the wait runs out.
     async fn wait_for_agent(&self, name: &CellName) -> Result<(), String> {
         let started = std::time::Instant::now();
@@ -520,6 +552,10 @@ impl Driver for Firecracker {
         }
         self.kill(name).await?;
         self.run_ok(tool("rm").args(["-rf", "--", &dir(name)]), "rm").await.map(drop)
+    }
+
+    async fn outside(&self, name: &CellName) -> Result<Outside, Error> {
+        Ok(Outside { monitor: Some(self.monitor(name).await?), ..Outside::default() })
     }
 
     async fn list(&self) -> Result<Vec<Listed>, Error> {

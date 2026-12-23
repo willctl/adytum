@@ -106,6 +106,7 @@ pub enum Command {
         ports: Vec<(u16, u16)>,
     },
     Doctor,
+    Verify(String),
     Exec {
         name: String,
         argv: Vec<String>,
@@ -259,6 +260,12 @@ Usage:
   adytum mcp <name>                      (an MCP server on stdin and stdout for
                                           the desktop cell <name>)
   adytum ls                              (cells inside a cell are indented under it)
+  adytum verify <name>                   (tests a running cell's wall from inside
+                                          and outside and says what it saw: its
+                                          kernel, this machine's files, egress,
+                                          container sockets, credentials,
+                                          privileges; exit 1 unless every check
+                                          that applies was made and passed)
   adytum doctor                          (what is wrong with the setup; exit 1 on a failure)
   adytum --version
 
@@ -529,6 +536,10 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
             }
             Command::Doctor
         }
+        "verify" => {
+            only_json("verify", &raw)?;
+            Command::Verify(one_name("verify", &raw)?)
+        }
         "exec" => {
             if raw.switches.iter().any(|s| s != "root" && s != "detach") || !raw.values.is_empty() {
                 return Err(Usage::new("`adytum exec` does not take that option.", "Write adytum exec [--root] [--detach] <name> -- <command> [args...]."));
@@ -643,6 +654,9 @@ mod tests {
             "clone adytum-a adytum-b --cpus 2",
             "clone adytum-a adytum-b --disk 20",
             "doctor extra",
+            "verify",
+            "verify adytum-a adytum-b",
+            "verify adytum-a --root",
             "screen adytum-a",
             "screen adytum-a click 10",
             "screen adytum-a click x 10",

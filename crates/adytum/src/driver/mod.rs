@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::exec::{Duplex, Output};
+use crate::verify::Outside;
 use crate::{CellId, CellName, CellSpec, CellState, Error, GuestUser};
 use async_trait::async_trait;
 
@@ -120,6 +121,14 @@ pub trait Driver: Send + Sync {
 
     /// Only cells named `adytum-*`.
     async fn list(&self) -> Result<Vec<Listed>, Error>;
+
+    /// What the cell's host says of the running cell `name`, for
+    /// [`Cells::verify`](crate::Cells::verify). A driver with nothing to say
+    /// leaves every field out.
+    async fn outside(&self, name: &CellName) -> Result<Outside, Error> {
+        let _ = name;
+        Ok(Outside::default())
+    }
 
     /// Makes `to` as a stopped copy of the stopped cell `from`, with the
     /// settings `to` lists.

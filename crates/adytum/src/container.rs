@@ -15,6 +15,7 @@ use async_trait::async_trait;
 
 use crate::copy::{self, Channel};
 use crate::exec::{tail, Command, Duplex, Output, Runner, SystemRunner};
+use crate::verify::Outside;
 use crate::{check_command, check_guest_path, CellId, CellName, CellSpec, CellState, Driver, Error, ExecOpts, GuestUser, Kind, Listed, Refusal, RefusalCode, Runtime};
 
 /// The user a container's commands run as. It has no name in most images,
@@ -37,19 +38,22 @@ pub struct Oci {
     program: PathBuf,
     pass: &'static [&'static str],
     gvisor: &'static str,
+    /// Whether the program shows a container as containerd keeps it
+    /// (`inspect --mode native`), as nerdctl does and docker does not.
+    native: bool,
 }
 
 impl Oci {
     /// `program` takes docker's arguments; nothing of this process's
     /// environment is passed to it.
     pub fn new(runner: Arc<dyn Runner>, program: impl Into<PathBuf>) -> Oci {
-        Oci { runner, program: program.into(), pass: &[], gvisor: "io.containerd.runsc.v1" }
+        Oci { runner, program: program.into(), pass: &[], gvisor: "io.containerd.runsc.v1", native: true }
     }
 
     /// `docker` on this machine, with the variables it finds its daemon by.
     /// gVisor is the runtime docker knows as `runsc`.
     pub fn docker() -> Oci {
-        Oci { pass: &["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"], gvisor: "runsc", ..Oci::new(Arc::new(SystemRunner::new()), "docker") }
+        Oci { pass: &["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"], gvisor: "runsc", native: false, ..Oci::new(Arc::new(SystemRunner::new()), "docker") }
     }
 
     /// `nerdctl` through `runner`, such as a Lima cell's
@@ -151,6 +155,57 @@ pub fn parse_ps(text: &str) -> Result<Vec<Listed>, Error> {
         }
     }
     Ok(out)
+}
+
+/// The strings of a JSON list; `null`, as docker writes an empty one, is
+/// none, and anything else is not a list Adytum can read.
+fn strings(list: Option<&serde_json::Value>, name: impl Fn(&serde_json::Value) -> Option<&str>) -> Option<Vec<String>> {
+    match list? {
+        serde_json::Value::Null => Some(Vec::new()),
+        // An entry with no name still counts, so nothing odd reads as nothing.
+        serde_json::Value::Array(all) => Some(all.iter().map(|v| name(v).unwrap_or("something unnamed").to_owned()).collect()),
+        _ => None,
+    }
+}
+
+/// What `docker inspect` says of a container, or `nerdctl inspect --mode
+/// native`, whose `Spec` is the OCI configuration runc or runsc was given.
+/// What neither says is left `None`.
+pub fn parse_inspect(text: &str) -> Result<Outside, Error> {
+    let bad = |why: String| Error::Tool { what: "inspect".to_owned(), status: Some(0), stderr: why };
+    let all: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| bad(format!("its output was not a JSON list: {e}")))?;
+    let [entry] = all.as_slice() else { return Err(bad(format!("it named {} containers", all.len()))) };
+    if let Some(host) = entry.get("HostConfig").filter(|h| h.is_object()) {
+        let options = strings(host.get("SecurityOpt"), serde_json::Value::as_str);
+        return Ok(Outside {
+            runtime: host.get("Runtime").and_then(serde_json::Value::as_str).map(str::to_owned),
+            privileged: host.get("Privileged").and_then(serde_json::Value::as_bool),
+            devices: strings(host.get("Devices"), |d| d.get("PathOnHost")?.as_str()),
+            capabilities: strings(host.get("CapAdd"), serde_json::Value::as_str),
+            host_network: host.get("NetworkMode").and_then(serde_json::Value::as_str).map(|m| m == "host"),
+            no_new_privs: options.map(|o| o.iter().any(|s| matches!(s.as_str(), "no-new-privileges" | "no-new-privileges:true" | "no-new-privileges=true"))),
+            monitor: None,
+        });
+    }
+    let Some(spec) = entry.get("Spec").filter(|s| s.is_object()) else { return Err(bad("it said nothing of how the container was made".to_owned())) };
+    let at = |path: &str| spec.pointer(path);
+    // A set that is not there is empty: the OCI configuration leaves it out.
+    let sets = ["bounding", "effective", "permitted", "inheritable", "ambient"];
+    let mut held: Vec<String> = sets.iter().filter_map(|s| strings(at(&format!("/process/capabilities/{s}")), serde_json::Value::as_str)).flatten().collect();
+    held.sort();
+    held.dedup();
+    Ok(Outside {
+        runtime: entry.pointer("/Runtime/Name").and_then(serde_json::Value::as_str).map(str::to_owned),
+        // Only a privileged container sees all of /proc: nothing is masked.
+        privileged: at("/linux").map(|_| at("/linux/maskedPaths").and_then(serde_json::Value::as_array).is_none_or(Vec::is_empty)),
+        devices: at("/linux").map(|_| strings(at("/linux/devices"), |d| d.get("path")?.as_str()).unwrap_or_default()),
+        capabilities: at("/process").map(|_| held),
+        host_network: at("/linux/namespaces")
+            .and_then(serde_json::Value::as_array)
+            .map(|all| !all.iter().any(|n| n.get("type").and_then(serde_json::Value::as_str) == Some("network"))),
+        no_new_privs: at("/process").map(|p| p.get("noNewPrivileges").and_then(serde_json::Value::as_bool).unwrap_or(false)),
+        monitor: None,
+    })
 }
 
 /// The bridge of a named network, from its wall and name as a Lima
@@ -326,6 +381,12 @@ impl Driver for Oci {
             return Ok(());
         }
         Err(failure("network rm", &out))
+    }
+
+    async fn outside(&self, name: &CellName) -> Result<Outside, Error> {
+        let mode: &[&str] = if self.native { &["inspect", "--mode", "native"] } else { &["inspect", "--type", "container"] };
+        let out = self.run_ok(self.cli().args(mode).arg(name.as_str()).deadline(QUICK_DEADLINE), "inspect").await?;
+        parse_inspect(&out.stdout_lossy())
     }
 
     async fn list(&self) -> Result<Vec<Listed>, Error> {
