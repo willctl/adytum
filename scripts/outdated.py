@@ -249,6 +249,8 @@ def ci_tools():
 
 
 def action(repo, commit, tag):
+    if not re.fullmatch("[0-9a-f]{40}", commit) or not tag:
+        raise ValueError(f"pinned to {commit}, not to a commit with its version beside it")
     commits = tags(repo)
     if commits.get(tag) != commit:
         raise ValueError(f"{commit[:12]} is not the commit of {tag}")
@@ -261,7 +263,7 @@ def checks():
     for name, spec in tomllib.loads(source("Cargo.toml"))["workspace"]["dependencies"].items():
         if not (isinstance(spec, dict) and "path" in spec):
             named[name] = lambda name=name: crate(name)
-    for repo, commit, tag in sorted(set(re.findall(r"uses: (\S+)@([0-9a-f]{40}) # (\S+)", workflows()))):
+    for repo, commit, tag in sorted(set(re.findall(r"uses: ([^\s@]+)@(\S+)(?: # (\S+))?", workflows()))):
         named[repo] = lambda repo=repo, commit=commit, tag=tag: action(repo, commit, tag)
     return named
 
@@ -312,12 +314,26 @@ def verify():
     return code
 
 
+def entry(name, version, urls):
+    """What pins.json would hold for a newer version, in the shape it holds the pinned one."""
+    if name in PINS["images"]:
+        pin = PINS["images"][name]
+    elif name == "wsl-rootfs":
+        pin = PINS["wsl"]["rootfs"]["ubuntu-24.04"]
+    else:
+        # The root file system's version is Ubuntu's, which stays: what is newer is the build.
+        version = PINS[name]["version"] if name == "firecracker-rootfs" else version
+        return {"version": version, **{arch: {"location": url, "digest": sha256(url)} for arch, url in urls.items()}}
+    url = urls[pin["arch"]]
+    return {**pin, "location": url, "digest": sha256(url)}
+
+
 def upcoming():
     entries = {}
     for name, (newest, pinned) in FILES.items():
         version, urls = newest()
         if not current(pinned(), version):
-            entries[name] = {"version": version, **{arch: {"location": url, "digest": sha256(url)} for arch, url in urls.items()}}
+            entries[name] = entry(name, version, urls)
     have = {p["location"] for p in PINS["wsl"]["packages"]["x86_64"]}
     changed = [{"location": url, "digest": sha256(url)} for url in debs().values() if url not in have]
     if changed:
@@ -328,7 +344,11 @@ def upcoming():
 
 def main(args):
     if args in ([], ["--verify"], ["--next"]):
-        return {"": report, "--verify": verify, "--next": upcoming}["".join(args)]()
+        try:
+            return {"": report, "--verify": verify, "--next": upcoming}["".join(args)]()
+        except Exception as error:  # Python's own exit code for this is 1, which here means "behind".
+            print(f"outdated.py: {type(error).__name__}: {error}", file=sys.stderr)
+            return 2
     print(__doc__, file=sys.stderr)
     return 2
 
