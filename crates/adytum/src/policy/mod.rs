@@ -14,7 +14,32 @@ pub fn check_spec(spec: &CellSpec) -> Result<(), Refusal> {
     nested_mounts_nothing(spec)?;
     sealed_containers_run_under_gvisor(spec)?;
     containers_here_are_sealed(spec)?;
-    process_cells_are_sealed(spec)
+    process_cells_are_sealed(spec)?;
+    sizes_are_limits(spec)
+}
+
+/// The most vCPUs Firecracker gives one microVM.
+const FIRECRACKER_CPUS: u8 = 32;
+
+/// docker and nerdctl read `--cpus 0` and `--memory 0m` as no limit, so a 0
+/// is refused for every kind, before a parent's size is compared with it.
+fn sizes_are_limits(spec: &CellSpec) -> Result<(), Refusal> {
+    let size = spec.resources;
+    if size.cpus == 0 || size.memory_mib == 0 || size.disk_gib == 0 {
+        return Err(Refusal::new(
+            RefusalCode::NoLimit,
+            format!("{} asks for {} CPUs, {} MiB and {} GiB, and a 0 would leave it without a limit.", spec.name, size.cpus, size.memory_mib, size.disk_gib),
+            "Give it at least 1 CPU, 1 MiB and 1 GiB, or leave the sizes at their defaults.",
+        ));
+    }
+    if spec.kind.name() == crate::KindName::Firecracker && size.cpus > FIRECRACKER_CPUS {
+        return Err(Refusal::new(
+            RefusalCode::CellTooBig,
+            format!("{} asks for {} CPUs, and Firecracker gives a microVM at most {FIRECRACKER_CPUS}.", spec.name, size.cpus),
+            format!("Give it {FIRECRACKER_CPUS} CPUs or fewer."),
+        ));
+    }
+    Ok(())
 }
 
 /// A process cell shares its host's network stack, and bubblewrap cannot

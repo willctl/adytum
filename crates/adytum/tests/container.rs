@@ -99,6 +99,8 @@ async fn a_container_is_pulled_by_digest_and_made_without_privileges() {
             "1",
             "--memory",
             "512m",
+            "--memory-swap",
+            "512m",
             "--runtime",
             "io.containerd.runsc.v1",
             "--network",
@@ -371,4 +373,26 @@ async fn removing_a_container_removes_its_bridge_unless_another_is_on_it() {
     }));
     oci.remove(&name(), &ID).await.unwrap();
     assert!(fake.argv().iter().all(|a| a[1] != "network"));
+}
+
+/// No spec can ask for these, so none may appear, whatever the options.
+#[tokio::test]
+async fn no_container_is_privileged_or_gets_a_capability_a_device_or_a_namespace_of_its_hosts() {
+    let runc = Kind::Container(ContainerOptions { runtime: adytum::Runtime::Runc, ..ContainerOptions::new(IMAGE.parse().unwrap()) });
+    let open = CellSpec { sealed: false, ..spec() };
+    for made in [spec(), open.clone(), CellSpec { kind: runc, ..open.clone() }, CellSpec { network: Some("net-a".parse().unwrap()), ..open }] {
+        let (oci, fake) = driver(FakeRunner::new(|_| ok("")));
+        oci.create(&made, &ID).await.unwrap();
+        let argv = fake.argv();
+        let create = argv.iter().find(|a| a[1] == "create").unwrap();
+        for never in
+            ["--privileged", "--cap-add", "--device", "--gpus", "--volume", "-v", "--mount", "--pid", "--ipc", "--userns", "--uts", "--cgroupns", "--publish", "-p", "host"]
+        {
+            assert!(!create.iter().any(|a| a == never || a.starts_with(&format!("{never}="))), "{never} in {create:?}");
+        }
+        assert!(!create.iter().any(|a| a.contains("unconfined")), "{create:?}");
+        for pair in [["--cap-drop", "ALL"], ["--security-opt", "no-new-privileges"], ["--pids-limit", "4096"], ["--memory", "512m"], ["--memory-swap", "512m"], ["--cpus", "1"]] {
+            assert!(create.windows(2).any(|w| w == pair), "{pair:?} in {create:?}");
+        }
+    }
 }

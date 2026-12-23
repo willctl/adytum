@@ -419,3 +419,25 @@ fn only_a_lima_cell_made_with_bubblewrap_holds_a_bubblewrap_cell() {
     }
     assert!(check_create(&child, &[parent]).is_ok());
 }
+
+/// `--cpus 0` and `--memory 0m` are docker's words for no limit.
+#[test]
+fn a_size_of_zero_is_refused_for_every_kind_since_it_would_be_no_limit() {
+    let image = format!("docker.io/library/alpine@sha256:{}", "ab".repeat(32));
+    let kinds = [spec("adytum-a", "wall_a").kind, Kind::Container(crate::ContainerOptions::new(image.parse().unwrap())), Kind::Firecracker, Kind::Bubblewrap];
+    let fine = Resources::default();
+    for kind in kinds {
+        let sized = |resources| CellSpec { kind: kind.clone(), sealed: true, resources, ..spec("adytum-a", "wall_a") };
+        assert!(check_spec(&sized(fine)).is_ok(), "{kind:?}");
+        for zero in [Resources { cpus: 0, ..fine }, Resources { memory_mib: 0, ..fine }, Resources { disk_gib: 0, ..fine }] {
+            assert_eq!(code(check_spec(&sized(zero))), RefusalCode::NoLimit, "{kind:?} {zero:?}");
+        }
+    }
+}
+
+#[test]
+fn a_firecracker_cell_has_at_most_32_cpus() {
+    let sized = |cpus| CellSpec { kind: Kind::Firecracker, resources: Resources { cpus, ..Resources::default() }, ..spec("adytum-a", "wall_a") };
+    assert!(check_spec(&sized(32)).is_ok());
+    assert_eq!(code(check_spec(&sized(33))), RefusalCode::CellTooBig);
+}
