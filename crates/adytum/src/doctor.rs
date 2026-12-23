@@ -1,3 +1,5 @@
+pub mod hardening;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -47,6 +49,9 @@ pub struct Machine {
     pub kvm: bool,
     /// The WSL version `wsl --version` gives on Windows, such as `2.6.1.0`.
     pub wsl: Option<String>,
+    /// What a Linux host's own settings do to every wall on it; `None` on
+    /// another system.
+    pub hardening: Option<hardening::Hardening>,
 }
 
 /// The oldest bubblewrap with `--disable-userns`, which Adytum passes.
@@ -185,6 +190,7 @@ pub async fn gather() -> Machine {
         msb,
         kvm,
         wsl,
+        hardening: (os == "linux").then(|| hardening::read(Path::new("/"))),
     }
 }
 
@@ -217,6 +223,7 @@ pub fn checks(machine: &Machine) -> Vec<Finding> {
     out.push(firecracker(machine));
     out.push(wsl(machine));
     out.push(backends(machine));
+    out.extend(hardening::findings(machine));
     out.push(disk(machine.free_bytes));
     out.extend(ledger(&machine.ledger));
     out
