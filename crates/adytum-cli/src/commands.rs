@@ -87,6 +87,7 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
         Command::Exec { name, argv, root, detach: false } => exec(ctx, &name, &argv, root, out, err, json).await,
         Command::Exec { name, argv, root, detach: true } => detached(ctx, &name, &argv, root, err).await,
         Command::View { name, open } => view(ctx, &name, open, out, err, json).await,
+        Command::Egress { name, allow, allow_model_api, proxy_port } => egress(ctx, &name, &allow, allow_model_api, proxy_port, out, err, json).await,
         Command::Screen { name, action, shared } => screen(ctx, &name, action, shared, out, err, json).await,
         Command::Clipboard { name, action } => clipboard(ctx, &name, action, out, err, json).await,
         Command::Browser { name, action, args, shared, timeout_s } => browser(ctx, &name, &action, args, shared, timeout_s, err).await,
@@ -455,6 +456,45 @@ async fn view(ctx: &Context, name: &str, open: bool, out: &mut dyn Write, err: &
     until_interrupted().await;
     view.close().await?;
     Ok(Done { json: Value::Null, text: String::new(), exit: 0 })
+}
+
+/// Says where the proxy is and what it lets through, then carries the
+/// cell's connections until interrupted. As with a view, `--json`'s one
+/// object comes first.
+#[expect(clippy::too_many_arguments, reason = "each is one option of the command")]
+async fn egress(
+    ctx: &Context,
+    name: &str,
+    allow: &[String],
+    allow_model_api: bool,
+    proxy_port: Option<u16>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    json: bool,
+) -> Result<Done, Failure> {
+    use adytum::egress::{Allowlist, Destination, Egress, PORT};
+    let name = name.parse::<CellName>()?;
+    let entries = allow.iter().map(|a| a.parse::<Destination>()).collect::<Result<Vec<_>, _>>()?;
+    let list = Allowlist::new(entries, allow_model_api).map_err(adytum::Error::from)?;
+    let session = Session::open(ctx, err).await?;
+    let spec = session.recorded(&name)?;
+    // Before a driver is asked for, so a refusal never depends on one.
+    adytum::egress::check_cell(&spec)?;
+    let allowed: Vec<String> = list.entries().iter().map(ToString::to_string).collect();
+    let mut route = Egress::open(session.cells.driver_of(&name)?, &spec, list, &ctx.home, proxy_port.unwrap_or(PORT)).await?;
+    let log = Egress::denials_path(&ctx.home, &name);
+    let line = if json {
+        json!({ "name": name, "proxy": route.url(), "allow": allowed, "denials": log }).to_string()
+    } else {
+        let reach = if allowed.is_empty() { "nothing (no --allow)".to_owned() } else { allowed.join(", ") };
+        format!("{name}: HTTPS_PROXY={} reaches {reach}; refusals go to {}; Ctrl-C to close", route.url(), log.display())
+    };
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+    tokio::select! {
+        () = until_interrupted() => Ok(Done { json: Value::Null, text: String::new(), exit: 0 }),
+        why = route.closed() => Err(why.into()),
+    }
 }
 
 async fn until_interrupted() {

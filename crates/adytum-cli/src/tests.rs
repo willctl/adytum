@@ -390,6 +390,30 @@ async fn a_container_in_a_cell_keeps_its_wall_and_seal_and_shows_under_it() {
 }
 
 #[tokio::test]
+async fn an_allowlist_is_refused_before_anything_runs() {
+    let rig = Rig::new("egress");
+    for (line, code) in [
+        ("egress pane --allow example.com:443", "name_not_ours"),
+        ("egress adytum-test-c --allow example.com", "invalid"),
+        ("egress adytum-test-c --allow *.example.com:443", "invalid"),
+        ("egress adytum-test-c --allow 169.254.169.254:80", "egress_never"),
+        ("egress adytum-test-c --allow metadata.google.internal:80 --allow-model-api", "egress_never"),
+        ("egress adytum-test-c --allow api.anthropic.com:443", "egress_model_api"),
+    ] {
+        let r = rig.go(&format!("{line} --json")).await;
+        assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some(code)), "{line}");
+    }
+    assert!(!rig.ctx.home.exists(), "nothing was made for a refused list");
+    assert_eq!(rig.go("create adytum-test-p --sealed --containers --bubblewrap").await.code, 0);
+    assert_eq!(rig.go(&format!("create adytum-test-o --kind container --parent adytum-test-p --sealed --image {IMAGE}")).await.code, 0);
+    assert_eq!(rig.go("create adytum-test-b --kind bubblewrap --parent adytum-test-p --sealed").await.code, 0);
+    // A Lima cell reaches the internet by itself, sealed or not.
+    assert_eq!(rig.go("egress adytum-test-p --json").await.json()["error"]["code"], "egress_open_cell");
+    assert_eq!(rig.go("egress adytum-test-b --json").await.json()["error"]["code"], "unsupported");
+    assert!(!rig.ctx.home.join("egress").exists());
+}
+
+#[tokio::test]
 async fn a_process_cell_is_sealed_takes_no_size_and_says_what_it_isolates() {
     let rig = Rig::new("proc");
     let r = rig.go("create adytum-test-s --kind bubblewrap --json").await;

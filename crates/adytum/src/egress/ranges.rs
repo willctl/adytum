@@ -13,7 +13,7 @@ const V4: [(Ipv4Addr, u32, &str); 13] = [
     (Ipv4Addr::new(168, 63, 129, 16), 32, "Azure's host agent"),
     (Ipv4Addr::new(100, 100, 100, 200), 32, "a cloud metadata address"),
     (Ipv4Addr::new(192, 0, 0, 0), 24, "a reserved address, where a cloud serves metadata"),
-    (Ipv4Addr::new(0, 0, 0, 0), 8, "this machine"),
+    (Ipv4Addr::UNSPECIFIED, 8, "this machine"),
     (Ipv4Addr::new(127, 0, 0, 0), 8, "this machine's loopback"),
     (Ipv4Addr::new(10, 0, 0, 0), 8, "a private address"),
     (Ipv4Addr::new(172, 16, 0, 0), 12, "a private address"),

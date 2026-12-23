@@ -148,6 +148,42 @@ Start runs a keeper, `wsl.exe --distribution <name> --user root --exec /bin/slee
 
 What it cannot promise: root in any distro is root over the one VM, so it can lift this cell's guard, mount the host's drives and read the other distros' disks; anyone who can run `wsl.exe` as the user who runs Adytum is root in the cell with no password; a process started with `wsl.exe` some other way has neither the guard nor the sandbox; an open cell shares the namespace with every distro, so it reaches their abstract unix sockets, and WSL forwards the ports it listens on to the host's loopback; and the cell shares the WSL VM's CPUs and memory with every distro, so it takes no `--cpus`, `--memory` or `--disk`. A WSL cell takes no mounts, ports, named networks or clones.
 
+## Egress
+
+What each kind of cell can reach, and where that is held:
+
+| Kind | Sealed | Open | Held where |
+|---|---|---|---|
+| Lima | the internet: sealing takes away the host's folders, not the network | the internet | nftables in the guest, which root in the guest can lift; `cell` cannot |
+| Container in a Lima cell | nothing | its parent's network | `--network none`; the parent's nftables, which root in the container cannot reach |
+| Container on this machine | nothing | refused | `--network none` |
+| microsandbox | nothing | the internet | microsandbox's network stack on the host, outside the guest |
+| Firecracker | nothing: no network card | the internet | nftables in a namespace of the Lima cell, outside the guest |
+| WSL | nothing | the internet | nftables in the VM every distro shares, on the cell's uid, which root in any distro can lift |
+| bubblewrap | nothing | refused | a network namespace per command |
+| OpenShell | what its policy says | what its policy says | OpenShell; Adytum passes the policy file on and does not read it |
+
+No open cell of the kinds whose network Adytum closes reaches this machine, its LAN or a cloud's metadata. `egress::never` is that list: loopback, private, carrier, link-local, multicast and reserved addresses, 168.63.129.16, 100.100.100.200, 192.0.0/24, the IPv6 private and link-local ranges, and any IPv6 address that carries one of those IPv4 addresses. A test holds every firewall Adytum writes to the metadata addresses on it.
+
+A Lima or WSL cell keeps the firewall, and a microsandbox cell the network rules, of the Adytum that made it: a cell made before this list held 168.63.129.16 and 192.0.0/24 still reaches them, until it is made again. A Firecracker cell gets the current rules at each start.
+
+An open cell reaches the whole internet; Adytum has no allowlist for one. For work that needs a few hosts, use a cell with no network and open one route.
+
+### An allowlist for a sealed cell
+
+`adytum egress <cell> --allow host:port` (`egress::Egress`) gives a sealed container, microsandbox or Firecracker cell a way to the places named, for as long as the command runs. The cell still has no network. A short Python program in it listens on the cell's own loopback and carries each connection over its stdin and stdout, through the same exec stream any command uses, as `adytum view` does the other way. The proxy is the `adytum` process on this machine. A cell can stop the program or answer in its place, and gains nothing: the only thing it can do is ask.
+
+- The list is empty until the caller fills it. An entry is one host and one port, with no wildcard and no default port. A name has at least two labels, and an address is written the usual way, so `2130706433` and `0x7f.1` are refused (`invalid`).
+- An entry no cell may reach is refused whatever else is said (`egress_never`): an address on the list above, or a name under `localhost`, `local`, `internal`, `lan` or `home.arpa`.
+- An entry for a model provider's API is refused (`egress_model_api`) unless the caller passes `--allow-model-api`. A call to one can have the provider fetch any address, and with a key of its own the cell can carry anything out through it, so such a route goes around every other entry. The hosts are the ones Adytum knows; another provider, or a gateway of someone's own, is not recognized.
+- The proxy carries `CONNECT` and nothing else, so it never handles a request's contents. It resolves the name on this machine, refuses if any address it got is one no cell may reach, and connects to the address it checked, never to the name again. An address that turns out to be this machine's own is refused too.
+- Each refusal is one line of JSON in `<ADYTUM_HOME>/egress/<cell>.jsonl` (mode 0600), written before the cell gets its answer: when, the cell, the place asked for, and why (`not_allowed`, `model_api`, `never`, `resolves_never`, `not_tunnel`, `unreadable`). Nothing the cell sent is kept beyond the host and port. A cell can cause refusals at will, so the file stops at 16 MiB; a refusal that cannot be written closes the route.
+- At most 128 connections at once, each with at most 256 KiB on its way in each direction, so one that stands still holds up no other and a cell cannot fill this machine's memory.
+
+A cell with a network of its own is refused (`egress_open_cell`), since the list would hold nothing back. That is every Lima cell, sealed or not. A bubblewrap or sealed WSL cell is refused as unsupported: each of its commands has a loopback of its own.
+
+What it cannot promise: it does not look inside a tunnel, so an allowed host that serves many sites (a CDN, a storage service, a code host) reaches all of them, and any allowed host that takes uploads is a way out. The image needs `python3`. It is tested with the cell's program running on this machine against a stand-in for the internet; no live test runs it in a real cell yet.
+
 ## What a cell says it isolates
 
 `CellSpec::isolation` answers for each kind, its seal and where it runs: the backend, the boundary (`hypervisor`, `user_space_kernel`, `shared_kernel`, or `external` for OpenShell, whose policy Adytum does not write), its user, its network, whether and why it reaches this machine's loopback and LAN, what of this machine's files it can touch, and its gaps. `adytum ls --json` and `adytum create --json` carry it for every cell, and `adytum ls` shows the boundary. `adytum doctor` says which backends this machine can run (`backends`, `backend-bubblewrap`, `backend-microsandbox`, `backend-firecracker`, `backend-wsl`): Lima's version, `bwrap`'s version and whether user namespaces are restricted, `msb`'s version and, on Linux, whether `/dev/kvm` is there, whether this Mac can make the Lima cell Firecracker runs in, and on Windows, WSL's version.
@@ -217,7 +253,7 @@ The rules each have a refusal test. The drivers are tested against a fake runner
 - `crates/adytum-cli/tests/wsl.rs` runs on Windows with WSL 2, with an open and a sealed cell made through the command: commands run as `cell` with a uid of its own, cannot `sudo` or write `/etc`, see no Windows drive or interop (nor does root) and of `/mnt/wsl` only `resolv.conf`, and cannot open a vsock socket, which root can; neither cell reaches this machine's loopback, its LAN address or the WSL VM's gateway, nor a listener root starts in the distro on its loopback and its own address, which root reaches; the open cell gets a real answer from the internet by address and by name and the sealed one does not; copies of a 3 MiB file and a folder come back byte for byte; `adytum exec` forwards stdin and passes exit codes through; a command in a stopped cell is refused; the guard and the cell's files hold after a stop and a start; the other distros keep their state; and removing a cell leaves no distro and no folder.
 - `crates/adytum-cli/tests/desktop.rs` runs [the Firefox recipe](recipes/firefox.md), checks that Firefox runs with no Marionette or remote debugging flag, nothing listening on their ports, and the hand force-installed, and views the desktop through the stream. Through the hand it opens pages served in the cell, takes snapshots with refs, types at the screen and fills and chooses from inside the page so each reaches the page's server, runs scripts in the extension's world (which does not see the page's globals) and the page's own (which does), waits for text, saves a tab's screenshot, and reads the owner's log, which holds no typed value. It then drives the same Firefox at the screen alone: a screenshot, a click into a field, typed text and a pasted clipboard, input refused while a viewer is connected, a file through `~/Inbox` and a download out of `~/Downloads`, and `adytum mcp`'s screen and `browser_*` tools. Last, it runs the recipe again, checks the browser is still normal, and that any `MODE` but `plain` is refused.
 
-`crates/adytum/tests/egress_guards.rs` holds each firewall to the metadata addresses.
+`crates/adytum/tests/egress_guards.rs` holds each firewall to the metadata addresses, and `crates/adytum/tests/egress.rs` runs the allowlist's proxy end to end but for the cell: every refusal and its line in the log, names that resolve to metadata or loopback, more bytes than a window over many connections while one stands still, and the route closing when the log cannot be written.
 
 `crates/adytum/tests/boundaries.rs` holds the checks a review of the boundaries asked for: a command's output is never read as a cell gone, a container is removed only when it is provably the one made, and a parent swapped while it starts adopts nothing.
 
@@ -232,7 +268,7 @@ What other kinds would need from the design, so the design keeps room for them. 
 ## Not built
 
 - Lima 2.3's `networkOpts.hostLoopback: false`, which closes the host's loopback outside the guest on `vz`, and `--sync`. They need an upgrade from Lima 2.1.2, and the LAN still needs the guest's guard.
-- An egress proxy on the host, so a cell has no network card and reaches only what the host lets through.
+- An allowlist for a Lima cell, which has a network card and the internet, sealed or not. Its boot script installs what it holds from the internet, so closing it needs those files brought in another way first.
 - Rootless containerd in a Lima cell, which would keep a gVisor escape from root in the VM.
 - Container images built rather than pulled.
 - An Apple `container` driver, whose only closed network is `--network none` and which installs with an administrator's password.

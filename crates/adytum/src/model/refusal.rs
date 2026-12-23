@@ -33,6 +33,13 @@ pub enum RefusalCode {
     ScreenInUse,
     /// No Firefox with the Adytum hand is running in the desktop cell.
     NoBrowser,
+    /// An allowlist names an address no cell may reach, such as a cloud's
+    /// metadata service or this machine.
+    EgressNever,
+    /// An allowlist names a model provider's API and the caller did not say so.
+    EgressModelApi,
+    /// An allowlist for a cell that has a network of its own.
+    EgressOpenCell,
 }
 
 impl RefusalCode {
@@ -62,6 +69,9 @@ impl RefusalCode {
             Self::ProcessCellOpen => "process_cell_open",
             Self::ScreenInUse => "screen_in_use",
             Self::NoBrowser => "no_browser",
+            Self::EgressNever => "egress_never",
+            Self::EgressModelApi => "egress_model_api",
+            Self::EgressOpenCell => "egress_open_cell",
         }
     }
 }
@@ -120,6 +130,9 @@ mod tests {
             (RefusalCode::ProcessCellOpen, "process_cell_open"),
             (RefusalCode::ScreenInUse, "screen_in_use"),
             (RefusalCode::NoBrowser, "no_browser"),
+            (RefusalCode::EgressNever, "egress_never"),
+            (RefusalCode::EgressModelApi, "egress_model_api"),
+            (RefusalCode::EgressOpenCell, "egress_open_cell"),
         ];
         for (code, text) in pairs {
             assert_eq!(code.as_str(), text);
