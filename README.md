@@ -66,6 +66,15 @@ adytum create adytum-win --kind wsl
 adytum start adytum-win && adytum exec adytum-win -- id -un    # cell
 ```
 
+A sealed container, microsandbox or Firecracker cell can be given a few places to reach, and nothing else, while `adytum egress` runs:
+
+```text
+adytum egress adytum-py --allow pypi.org:443 --allow files.pythonhosted.org:443
+adytum exec adytum-py -- env HTTPS_PROXY=http://127.0.0.1:3128 pip download six
+```
+
+The cell still has no network. A program on its own loopback carries each connection to `adytum` on this machine, which connects only to the hosts and ports named, never to this machine, a private address or a cloud's metadata, and writes one line for each refusal in `~/.adytum/egress/<cell>.jsonl`, where the cell cannot reach it. A model provider's API is refused unless you pass `--allow-model-api`, since a call to one can fetch from and send to anywhere. The image needs `python3`. [The design](docs/design.md#egress) says what each kind of cell can reach and what an allowlist cannot stop.
+
 A process cell is a folder and a sandbox around each command, with no network at all, so it is always sealed and starts at once:
 
 ```text
@@ -153,7 +162,7 @@ async fn main() -> adytum::Result<()> {
 - A VM is a strong wall, not a perfect one: a flaw in the hypervisor reaches the host. A container is a weaker wall than a VM: a flaw in gVisor, or in the parent's kernel for a container under runc, gives root in the parent VM, and root there can lift the parent's firewall and reach the host's loopback.
 - A wall is a label. Adytum keeps walls apart and never learns what one means, so who may use a wall is decided by whatever drives Adytum.
 - Adytum acts for the person who runs it. Anyone who can run commands as you can run `adytum` as you.
-- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox, Firecracker or WSL cell, which has no network. The firewall closes the host and private networks, not the internet.
+- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox, Firecracker or WSL cell, which has no network. A sealed Lima cell reaches the internet too. The firewall closes the host, private networks and cloud metadata, not the internet.
 - A VM needs about 20 GiB free where `ADYTUM_HOME` lives.
 
 [The design](docs/design.md) says what Adytum promises and why. To work on Adytum, see [CONTRIBUTING.md](CONTRIBUTING.md).

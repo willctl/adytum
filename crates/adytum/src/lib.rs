@@ -2,6 +2,7 @@
 
 mod cells;
 mod driver;
+pub mod egress;
 mod error;
 pub mod exec;
 mod host;

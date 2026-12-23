@@ -55,12 +55,13 @@ Every rule runs again inside the ledger's write that records a create, against t
 
 Lima's user-mode network maps the guest address 192.168.5.2 (`host.lima.internal`, also the default gateway) to the host's 127.0.0.1. Left alone, a program in a cell reaches every loopback service on the host. The template carries a script that Lima runs as root at every boot, before `limactl start` returns, so before any command of Adytum's runs. It loads an nftables table and a systemd unit that loads it again before the network at later boots. The rules, in order:
 
-1. Accept a TCP segment to the host that is not a new connection. Lima's ssh and published ports are connections the host opens, and the rule reads the SYN flag rather than conntrack, so a connection older than the rules keeps working.
-2. Accept DNS over UDP to the resolvers, which Lima answers itself, and DHCP.
-3. Drop everything else to 192.168.5.2 and to the default gateway.
-4. Accept the subnets the cell is on, such as a named network's peers. The host's address was dropped in step 3, so this cannot reopen it.
+1. Drop 169.254/16 and 168.63.129.16, where clouds serve a machine's credentials and settings, and all IPv6, which Lima gives no cell. First, because the resolvers and subnets accepted below are read from the guest's own files and routes, and one that named link-local would open a metadata service.
+2. Accept a TCP segment to the host that is not a new connection. Lima's ssh and published ports are connections the host opens, and the rule reads the SYN flag rather than conntrack, so a connection older than the rules keeps working.
+3. Accept DNS over UDP to the resolvers, which Lima answers itself, and DHCP.
+4. Drop everything else to 192.168.5.2 and to the default gateway.
+5. Accept the subnets the cell is on, such as a named network's peers. The host's address was dropped in step 4, so this cannot reopen it.
    Container bridges are made after boot, so they are not among those subnets. The output hook instead accepts packets that leave on the cell's own bridges (`nerdctl0` and `br-*`) before the chain: the cell reaches its containers on every network, and a service in it answers them. A container going to another bridge is forwarded, not output, so it still meets the chain.
-5. Drop the private ranges 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10, which hold the host's LAN address.
+6. Drop 0/8, 10/8, 100.64/10, 127/8, 172.16/12, 192.0.0/24 and 192.168/16, which hold the host's LAN address.
 
 The chain hangs on both the output and the forward hook, so a container inside a cell meets it too. The forward hook first accepts packets of connections conntrack already knows, so the replies to a container's connections reach it; every new connection a container opens is forwarded new, and meets the rules above. The internet stays open, because a cell installs software after it is made.
 
@@ -94,7 +95,7 @@ What it cannot promise: it shares its host's kernel (this machine's, or the Lima
 
 ## microsandbox cells
 
-A microsandbox cell is a libkrun microVM through `msb`, from an OCI image pinned by digest. The driver speaks one version, 0.8.4, and gives `msb` a home of Adytum's (`MSB_HOME`), so it never lists or touches another tool's sandboxes. Each sandbox carries `adytum=1`, its wall and the ledger's id as labels; the driver removes one only when `msb ls --label adytum.cell=<id>` shows it under that name. A sealed cell has no network (`--no-net`): it keeps an interface, and microsandbox's stack refuses all its traffic on the host (a TCP connection is answered there and goes nowhere; plain HTTP gets a bare 403 from it). An open one keeps microsandbox's default policy: the public internet and DNS through its gateway, with this machine, the loopback, the private and carrier ranges, link-local and metadata addresses denied. That policy runs in microsandbox's network stack on the host, outside the guest, so root in the cell cannot lift it, which a Lima cell's guard inside the guest cannot say. Commands run as uid 1000, or 0 when the caller asks; a command in a stopped cell is refused, since `msb exec` would start it. Copies go through `exec` with `--stream`, as a container's do. Ports, mounts, named networks and clones are refused.
+A microsandbox cell is a libkrun microVM through `msb`, from an OCI image pinned by digest. The driver speaks one version, 0.8.4, and gives `msb` a home of Adytum's (`MSB_HOME`), so it never lists or touches another tool's sandboxes. Each sandbox carries `adytum=1`, its wall and the ledger's id as labels; the driver removes one only when `msb ls --label adytum.cell=<id>` shows it under that name. A sealed cell has no network (`--no-net`): it keeps an interface, and microsandbox's stack refuses all its traffic on the host (a TCP connection is answered there and goes nowhere; plain HTTP gets a bare 403 from it). An open one gets microsandbox's `public` profile, its default: the public internet and DNS through its gateway, with this machine, the loopback, the private and carrier ranges, link-local and 169.254.169.254 denied. Two places clouds serve metadata count as public there (168.63.129.16 and 192.0.0.0/24, in the source of 0.8.4), so Adytum puts a rule that denies them in front. That policy runs in microsandbox's network stack on the host, outside the guest, so root in the cell cannot lift it, which a Lima cell's guard inside the guest cannot say. Commands run as uid 1000, or 0 when the caller asks; a command in a stopped cell is refused, since `msb exec` would start it. Copies go through `exec` with `--stream`, as a container's do. Ports, mounts, named networks and clones are refused.
 
 What it cannot promise: a flaw in libkrun or the hypervisor reaches its host; its network policy is microsandbox's process on the host, running as the user who runs Adytum; and microsandbox is before 1.0, so Adytum pins the version it was written against, and `adytum doctor` warns about another.
 
@@ -126,7 +127,7 @@ Every cell gets a network namespace of its own in the Lima cell. A sealed cell's
 
 1. Drop all IPv6, which the guest's kernel also has off.
 2. Accept replies to connections the guest made.
-3. Drop what the guest sends to 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15 and 224/3: this machine, its LAN, the Lima cell, the other cells and multicast.
+3. Drop what the guest sends to 0/8, 10/8, 100.64/10, 127/8, 168.63.129.16, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15 and 224/3: this machine, its LAN, the Lima cell, the other cells and multicast.
 4. Forward the rest out of the veth, masqueraded, and drop everything else; drop whatever the guest sends to the namespace itself.
 
 In the Lima cell, the boot script turns on forwarding, masquerades 10.209.0.0/16 to the internet, and drops what the veths send to the Lima cell itself or to each other. A forwarded packet then meets the Lima cell's own firewall too, so this machine and its LAN are closed twice.
@@ -142,11 +143,47 @@ A WSL cell is a WSL 2 distro of its own on a Windows host, made with `wsl --impo
 - nftables comes from three `.deb` files pinned by sha256 and installed with `dpkg`, since the image has none and a pinned file is the same wherever a cell is made.
 - `/usr/local/lib/adytum/run` is the one way in for the cell's user. `wsl.exe` starts it as root; it loads the cell's guard, waits for systemd, and runs the command through `systemd-run` as the cell's uid, with no capabilities and no way to gain one, no devices, the kernel's tunables, modules and logs read-only, no new namespaces, WSL's own paths (`/init`, `/usr/lib/wsl`, `/run/WSL`, `/mnt/wslg`) out of reach, and of `/mnt/wsl`, a folder every distro shares, only `resolv.conf`, read-only, which `/etc/resolv.conf` links to. Its processes end with the unit.
 
-The guard is a table of its own, `inet adytum_<uid>`, loaded again, whole, before every command, and it matches the cell's uid alone, since every distro shares the namespace. A sealed cell's uid may send nothing, and its commands also run with `PrivateNetwork=yes` and only unix sockets. An open cell's uid may reach the resolvers WSL writes into `resolv.conf` on port 53, and nothing over IPv6, on the loopback or in the private, shared, link-local or multicast ranges; the rest of the internet is open.
+The guard is a table of its own, `inet adytum_<uid>`, loaded again, whole, before every command, and it matches the cell's uid alone, since every distro shares the namespace. A sealed cell's uid may send nothing, and its commands also run with `PrivateNetwork=yes` and only unix sockets. An open cell's uid may reach nothing in 169.254/16 or at 168.63.129.16, whatever `resolv.conf` says; then the resolvers WSL writes into `resolv.conf` on port 53, and nothing over IPv6, on the loopback or in the private, shared, link-local or multicast ranges; the rest of the internet is open.
 
 Start runs a keeper, `wsl.exe --distribution <name> --user root --exec /bin/sleep infinity`, since WSL stops a distro with no client, and waits until `run --check` answers. Windows hands a child every handle this process may pass on, the pipes a caller reads Adytum's output through among them, so the keeper starts through PowerShell's `Start-Process`, which gives it none, out of this process's job where the job allows it. Stop is `wsl --terminate`, which ends the keeper too. A command in a stopped cell is refused, since `wsl.exe` would start the distro without its keeper. Commands as root, only when the caller asks, run with `env -i` and the variables named. A listing reads `wsl --list --verbose` and keeps the distros named `adytum-*` whose folder holds an id and a disk, and remove unregisters a distro only when its folder's id is the one recorded.
 
 What it cannot promise: root in any distro is root over the one VM, so it can lift this cell's guard, mount the host's drives and read the other distros' disks; anyone who can run `wsl.exe` as the user who runs Adytum is root in the cell with no password; a process started with `wsl.exe` some other way has neither the guard nor the sandbox; an open cell shares the namespace with every distro, so it reaches their abstract unix sockets, and WSL forwards the ports it listens on to the host's loopback; and the cell shares the WSL VM's CPUs and memory with every distro, so it takes no `--cpus`, `--memory` or `--disk`. A WSL cell takes no mounts, ports, named networks or clones.
+
+## Egress
+
+What each kind of cell can reach, and where that is held:
+
+| Kind | Sealed | Open | Held where |
+|---|---|---|---|
+| Lima | the internet: sealing takes away the host's folders, not the network | the internet | nftables in the guest, which root in the guest can lift; `cell` cannot |
+| Container in a Lima cell | nothing | its parent's network | `--network none`; the parent's nftables, which root in the container cannot reach |
+| Container on this machine | nothing | refused | `--network none` |
+| microsandbox | nothing | the internet | microsandbox's network stack on the host, outside the guest |
+| Firecracker | nothing: no network card | the internet | nftables in a namespace of the Lima cell, outside the guest |
+| WSL | nothing | the internet | nftables in the VM every distro shares, on the cell's uid, which root in any distro can lift |
+| bubblewrap | nothing | refused | a network namespace per command |
+| OpenShell | what its policy says | what its policy says | OpenShell; Adytum passes the policy file on and does not read it |
+
+No open cell of the kinds whose network Adytum closes reaches this machine, its LAN or a cloud's metadata. The allowlist below holds to a longer list, `egress::never`: loopback, private, carrier, link-local, multicast and reserved addresses, 168.63.129.16, 100.100.100.200, 192.0.0/24, the IPv6 private and link-local ranges, and any IPv6 address that carries one of those IPv4 addresses. A test holds every firewall Adytum writes to the metadata addresses on it. Multicast and the reserved ranges such as 198.18/15 are not in every firewall: a Lima cell's drops neither, and a WSL cell's not 198.18/15.
+
+A Lima or WSL cell keeps the firewall, and a microsandbox cell the network rules, of the Adytum that made it: a cell made before this list held 168.63.129.16 and 192.0.0/24 still reaches them, until it is made again. A Firecracker cell gets the current rules at each start.
+
+An open cell reaches the whole internet; Adytum has no allowlist for one. For work that needs a few hosts, use a cell with no network and open one route.
+
+### An allowlist for a sealed cell
+
+`adytum egress <cell> --allow host:port` (`egress::Egress`) gives a sealed container, microsandbox or Firecracker cell a way to the places named, for as long as the command runs. The cell still has no network. A short Python program in it listens on the cell's own loopback and carries each connection over its stdin and stdout, through the same exec stream any command uses, as `adytum view` does the other way. The proxy is the `adytum` process on this machine. A cell can stop the program or answer in its place, and gains nothing: the only thing it can do is ask.
+
+- The list is empty until the caller fills it. An entry is one host and one port, with no wildcard and no default port. A name has at least two labels, and an address is written the usual way, so `2130706433` and `0x7f.1` are refused (`invalid`).
+- An entry no cell may reach is refused whatever else is said (`egress_never`): an address on the list above, or a name under `localhost`, `local`, `internal`, `lan` or `home.arpa`.
+- An entry for a model provider's API is refused (`egress_model_api`) unless the caller passes `--allow-model-api`. A call to one can have the provider fetch any address, and with a key of its own the cell can carry anything out through it, so such a route goes around every other entry. The hosts are the ones Adytum knows; another provider, a gateway of someone's own, or a provider's address written as numbers is not recognized.
+- The proxy carries `CONNECT` and nothing else, so it never handles a request's contents. It resolves the name on this machine, refuses if any address it got is one no cell may reach, and connects to the address it checked, never to the name again. An address that turns out to be this machine's own is refused too.
+- Each refusal is one line of JSON in `<ADYTUM_HOME>/egress/<cell>.jsonl` (mode 0600), written before the cell gets its answer: when, the cell, the place asked for, and why (`not_allowed`, `model_api`, `never`, `resolves_never`, `not_tunnel`, `unreadable`). Nothing the cell sent is kept beyond the host and port. A cell can cause refusals at will, so the file stops at 16 MiB; a refusal that cannot be written closes the route.
+- At most 128 connections at once, each with at most 256 KiB on its way in each direction, so one that stands still holds up no other and a cell cannot fill this machine's memory. One past the 128 is closed, with no line in the log.
+
+A cell with a network of its own is refused (`egress_open_cell`), since the list would hold nothing back. That is every Lima cell, sealed or not. A bubblewrap or sealed WSL cell is refused as unsupported: each of its commands has a loopback of its own.
+
+What it cannot promise: it does not look inside a tunnel, so an allowed host that serves many sites (a CDN, a storage service, a code host) reaches all of them, and any allowed host that takes uploads is a way out. It knows the LAN by its private addresses and this machine by its own: an allowed name that resolves to a public address of another machine on the LAN, or of the router, is connected to. The image needs `python3`. It is tested with the cell's program running on this machine against a stand-in for the internet; no live test runs it in a real cell yet.
 
 ## What a cell says it isolates
 
@@ -249,6 +286,8 @@ The rules each have a refusal test. The drivers are tested against a fake runner
 - Not run live yet: the limits on a Firecracker cell's unit, a container's `--memory-swap`, the `timeout` in a Lima guest, `adytum exec --timeout` and a bubblewrap cell's stop. The unit tests check what each asks for against fake runners; a bubblewrap stop also runs the real `pkill` on stand-in processes, and leaves a neighbour's alone.
 - `crates/adytum-cli/tests/desktop.rs` runs [the Firefox recipe](recipes/firefox.md), checks that Firefox runs with no Marionette or remote debugging flag, nothing listening on their ports, and the hand force-installed, and views the desktop through the stream. Through the hand it opens pages served in the cell, takes snapshots with refs, types at the screen and fills and chooses from inside the page so each reaches the page's server, runs scripts in the extension's world (which does not see the page's globals) and the page's own (which does), waits for text, saves a tab's screenshot, and reads the owner's log, which holds no typed value. It then drives the same Firefox at the screen alone: a screenshot, a click into a field, typed text and a pasted clipboard, input refused while a viewer is connected, a file through `~/Inbox` and a download out of `~/Downloads`, and `adytum mcp`'s screen and `browser_*` tools. Last, it runs the recipe again, checks the browser is still normal, and that any `MODE` but `plain` is refused.
 
+`crates/adytum/tests/egress_guards.rs` holds each firewall to the metadata addresses, and `crates/adytum/tests/egress.rs` runs the allowlist's proxy end to end but for the cell: every refusal and its line in the log, names that resolve to metadata or loopback, more bytes than a window over many connections while one stands still, and the route closing when the log cannot be written.
+
 `crates/adytum/tests/boundaries.rs` holds the checks a review of the boundaries asked for: a command's output is never read as a cell gone, a container is removed only when it is provably the one made, and a parent swapped while it starts adopts nothing.
 
 ## Kinds to come
@@ -262,7 +301,7 @@ What other kinds would need from the design, so the design keeps room for them. 
 ## Not built
 
 - Lima 2.3's `networkOpts.hostLoopback: false`, which closes the host's loopback outside the guest on `vz`, and `--sync`. They need an upgrade from Lima 2.1.2, and the LAN still needs the guest's guard.
-- An egress proxy on the host, so a cell has no network card and reaches only what the host lets through.
+- An allowlist for a Lima cell, which has a network card and the internet, sealed or not. Its boot script installs what it holds from the internet, so closing it needs those files brought in another way first.
 - Rootless containerd in a Lima cell, which would keep a gVisor escape from root in the VM.
 - Container images built rather than pulled.
 - An Apple `container` driver, whose only closed network is `--network none` and which installs with an administrator's password.

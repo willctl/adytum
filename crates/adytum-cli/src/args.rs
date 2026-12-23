@@ -118,6 +118,14 @@ pub enum Command {
         name: String,
         open: bool,
     },
+    /// `adytum egress <name> --allow host:port...`: the sealed cell's one
+    /// way out, until interrupted.
+    Egress {
+        name: String,
+        allow: Vec<String>,
+        allow_model_api: bool,
+        proxy_port: Option<u16>,
+    },
     Screen {
         name: String,
         action: ScreenAction,
@@ -230,6 +238,15 @@ Usage:
                                           until Ctrl-C; --open opens Screen
                                           Sharing and puts the password on this
                                           Mac's clipboard instead of printing it)
+  adytum egress <name> [--allow host:port]... [--proxy-port N]
+                                         (a sealed container, microsandbox or
+                                          Firecracker cell reaches the hosts
+                                          named, through a proxy on its own
+                                          127.0.0.1, port 3128, until Ctrl-C;
+                                          this machine connects, and writes what
+                                          it refused under ADYTUM_HOME/egress;
+                                          a model provider's API needs
+                                          --allow-model-api too)
   adytum screen <name> shot <file.png|->
   adytum screen <name> click X Y [--button left|middle|right] [--double]
   adytum screen <name> move X Y
@@ -275,9 +292,10 @@ command's own code.
 Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
-const VALUE_FLAGS: [&str; 15] = ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime", "button", "pastes", "seconds", "timeout"];
-const SWITCHES: [&str; 12] =
-    ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "firecracker", "root", "shared", "double", "open", "detach"];
+const VALUE_FLAGS: [&str; 17] =
+    ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime", "button", "pastes", "seconds", "timeout", "allow", "proxy-port"];
+const SWITCHES: [&str; 13] =
+    ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "firecracker", "root", "shared", "double", "open", "detach", "allow-model-api"];
 
 #[derive(Default)]
 struct Raw {
@@ -472,6 +490,9 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
             if raw.rest.is_some() {
                 return Err(Usage::new("`adytum create` takes no command after --.", "Use `adytum exec` to run something."));
             }
+            if let Some(other) = raw.switches.iter().find(|s| ["root", "shared", "double", "open", "detach", "allow-model-api"].contains(&s.as_str())) {
+                return Err(Usage::new(format!("`adytum create` does not take --{other}."), "Run `adytum --help` to see which commands take which."));
+            }
             let has = |s: &str| raw.switches.iter().any(|w| w == s);
             let mut args = CreateArgs {
                 name: one_name("create", &raw)?,
@@ -573,6 +594,26 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
                 return Err(Usage::new("`adytum view` takes only --open.", "Write adytum view <name> [--open]."));
             }
             Command::View { name: one_name("view", &raw)?, open: !raw.switches.is_empty() }
+        }
+        "egress" => {
+            let shape = "Write adytum egress <name> [--allow host:port]... [--allow-model-api] [--proxy-port N].";
+            if raw.rest.is_some() || raw.switches.iter().any(|s| s != "allow-model-api") || raw.values.iter().any(|(f, _)| f != "allow" && f != "proxy-port") {
+                return Err(Usage::new("`adytum egress` takes only --allow, --allow-model-api and --proxy-port.", shape));
+            }
+            let mut allow = Vec::new();
+            let mut proxy_port = None;
+            for (flag, value) in &raw.values {
+                if flag == "allow" {
+                    allow.push(value.clone());
+                } else {
+                    // Below 1024 only root may listen, and nothing there runs as root.
+                    proxy_port = Some(number::<u16>(flag, value)?).filter(|p| *p >= 1024);
+                    if proxy_port.is_none() {
+                        return Err(Usage::new("--proxy-port is 1024 or more.", shape));
+                    }
+                }
+            }
+            Command::Egress { name: one_name("egress", &raw)?, allow, allow_model_api: !raw.switches.is_empty(), proxy_port }
         }
         "screen" => screen(&raw)?,
         "clipboard" => clipboard(&raw)?,
@@ -681,6 +722,14 @@ mod tests {
             "clipboard adytum-a get --pastes 2",
             "clipboard adytum-a set hunter2",
             "view adytum-a --shared",
+            "egress",
+            "egress adytum-a --sealed",
+            "egress adytum-a --wall wall_x",
+            "egress adytum-a --proxy-port 80",
+            "egress adytum-a --proxy-port x",
+            "egress adytum-a -- curl",
+            "create adytum-a --allow example.com:443",
+            "create adytum-a --allow-model-api",
             "exec --shared adytum-a -- true",
             "mcp",
             "browser adytum-a",
@@ -722,6 +771,17 @@ mod tests {
         assert_eq!(
             p("clipboard adytum-a set --pastes 1").unwrap().command,
             Command::Clipboard { name: "adytum-a".into(), action: ClipboardAction::Set { pastes: 1, seconds: 60 } }
+        );
+        let egress = |allow: &[&str], allow_model_api, proxy_port| Command::Egress {
+            name: "adytum-a".into(),
+            allow: allow.iter().map(|a| (*a).to_owned()).collect(),
+            allow_model_api,
+            proxy_port,
+        };
+        assert_eq!(p("egress adytum-a").unwrap().command, egress(&[], false, None));
+        assert_eq!(
+            p("egress adytum-a --allow a.example.com:443 --allow=b.example.com:22 --allow-model-api --proxy-port 8080").unwrap().command,
+            egress(&["a.example.com:443", "b.example.com:22"], true, Some(8080))
         );
         assert_eq!(p("view adytum-a --open").unwrap().command, Command::View { name: "adytum-a".into(), open: true });
         assert_eq!(p("mcp adytum-a").unwrap().command, Command::Mcp("adytum-a".into()));

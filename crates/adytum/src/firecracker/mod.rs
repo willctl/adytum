@@ -89,7 +89,7 @@ const POLL: Duration = Duration::from_millis(500);
 
 /// The rules of an open cell's namespace. Traffic from the guest that is not
 /// a reply goes out only through the veth, and never to a private,
-/// carrier, link-local, loopback, multicast or reserved address; nothing
+/// carrier, link-local, metadata, loopback, multicast or reserved address; nothing
 /// from the guest reaches the namespace itself; and no IPv6 passes.
 pub const NAMESPACE_RULES: &str = r#"table inet adytum
 delete table inet adytum
@@ -102,7 +102,7 @@ table inet adytum {
     type filter hook forward priority 0; policy drop;
     meta nfproto ipv6 drop
     ct state established,related accept
-    iifname "tap0" oifname "fc0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop
+    iifname "tap0" oifname "fc0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop
     iifname "tap0" oifname "fc0" accept
   }
   chain postrouting {
