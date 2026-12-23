@@ -675,3 +675,53 @@ async fn a_detached_command_gets_its_limit_from_systemd() {
     let line = rig.calls().pop().unwrap();
     assert!(line.contains("-p RuntimeMaxSec=90 -p TimeoutStopSec=5") && line.ends_with("-- sleep 900"), "{line}");
 }
+
+/// The answers of a sound bubblewrap cell in a Lima cell, its seccomp mode
+/// as given.
+fn verify_answers(seccomp: u8) -> impl FnMut(&adytum::testing::Exec) -> adytum::exec::Output + Send + 'static {
+    move |e| match (e.argv[0].as_str(), e.root) {
+        ("sh", true) => ok(&format!("env ADYTUM_VERIFY\n{}done 1\n", e.argv[5..].iter().map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat())),
+        ("sh", false) => {
+            let split = e.argv.iter().position(|a| a == "--").unwrap_or(e.argv.len());
+            let files = e.argv[split..].iter().skip(1).map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat();
+            let nets = e.argv[5..split].chunks(4).map(|t| format!("net-{} closed no-connection\n", t[0])).collect::<Vec<_>>().concat();
+            ok(&format!(
+                "sysname Linux\nrelease 6.8.0\nCapPrm 0000000000000000\nCapEff 0000000000000000\nNoNewPrivs 1\nSeccomp {seccomp}\nnetns net:[2]\ninterface lo\nenv ADYTUM_VERIFY\n{nets}{files}done 1\n"
+            ))
+        }
+        ("readlink", _) => ok("net:[1]\n"),
+        ("cat", _) => ok("6.8.0\n"),
+        _ => ok(""),
+    }
+}
+
+#[tokio::test]
+async fn verify_exits_0_only_when_every_check_that_applies_passed() {
+    let rig = Rig::new("verify");
+    assert_eq!(rig.go("create adytum-test-vm --sealed --bubblewrap").await.code, 0);
+    assert_eq!(rig.go("create adytum-test-b --kind bubblewrap --parent adytum-test-vm").await.code, 0);
+    let r = rig.go("verify adytum-test-b --json").await;
+    assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some("cell_not_running")));
+    let r = rig.go("verify adytum-test-none --json").await;
+    assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some("not_recorded")));
+    assert_eq!(rig.go("start adytum-test-b").await.code, 0);
+
+    rig.driver.on_exec(verify_answers(2));
+    let r = rig.go("verify adytum-test-b --json").await;
+    assert_eq!((r.code, r.json()["ok"].as_bool()), (0, Some(true)), "{}", r.out);
+    let checks = r.json()["checks"].as_array().unwrap().clone();
+    assert_eq!(checks.len(), 13);
+    assert_eq!((checks[0]["code"].as_str(), checks[0]["verdict"].as_str(), checks[0]["checked"].as_bool()), (Some("guest_kernel"), Some("not_applicable"), Some(true)));
+
+    rig.driver.on_exec(verify_answers(0));
+    let r = rig.go("verify adytum-test-b").await;
+    assert_eq!(r.code, 1);
+    assert!(r.out.contains("✕ fail seccomp: No seccomp filter is on") && r.out.trim_end().ends_with("1 failed, 3 not applicable"), "{}", r.out);
+
+    rig.driver.on_exec(|_| failed(127, "no sh"));
+    let r = rig.go("verify adytum-test-b --json").await;
+    assert_eq!((r.code, r.json()["ok"].as_bool()), (1, Some(false)));
+    assert!(r.json()["checks"].as_array().unwrap().iter().all(|c| c["verdict"] != "pass"), "{}", r.out);
+    assert_eq!(rig.go("verify adytum-test-b extra").await.code, 2);
+    assert_eq!(rig.go("verify pane").await.code, 1);
+}

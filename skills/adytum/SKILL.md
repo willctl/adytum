@@ -10,7 +10,8 @@ The owner's own guide is `docs/operating.md` in the Adytum repository; this is t
 ## Before anything
 
 1. `adytum doctor`. If `on-path` warns or `adytum` is missing, run `sh scripts/install.sh` in the Adytum checkout. Never build a private copy elsewhere.
-2. `adytum ls` to see the cells. One cell per identity, behind a wall named for it.
+2. Before a cell runs anything untrusted, `adytum verify <cell>`: exit 1 means a check of its wall failed or could not be made. Tell the owner which; do not work around it.
+3. `adytum ls` to see the cells. One cell per identity, behind a wall named for it.
 
 ## Never
 

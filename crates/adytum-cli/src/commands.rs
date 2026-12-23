@@ -61,6 +61,7 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
             format!("adytum {} ({})", env!("CARGO_PKG_VERSION"), env!("ADYTUM_COMMIT")),
         )),
         Command::Doctor => doctor().await,
+        Command::Verify(name) => verify(ctx, err, &name).await,
         Command::Create(args) => create(ctx, err, &args).await,
         Command::Start(name) => {
             let name = name.parse::<CellName>()?;
@@ -125,6 +126,17 @@ async fn doctor() -> Result<Done, Failure> {
     checks.extend(adytum::doctor::checks(&adytum::doctor::gather().await));
     let failed = adytum::doctor::has_failure(&checks);
     Ok(Done { json: json!({ "ok": !failed, "checks": checks }), text: adytum::doctor::render_human(&checks).trim_end().to_owned(), exit: i32::from(failed) })
+}
+
+/// Exit 1 when a check failed or could not be made.
+async fn verify(ctx: &Context, err: &mut dyn Write, name: &str) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    let session = Session::open(ctx, err).await?;
+    let found = session.cells.verify(&name).await?;
+    let text = adytum::verify::render_human(&found).trim_end().to_owned();
+    let mut done = session.done(json!({ "name": found.name, "ok": found.ok, "checks": found.checks }), text);
+    done.exit = i32::from(!found.ok);
+    Ok(done)
 }
 
 fn usage(message: impl Into<String>, fix: impl Into<String>) -> Failure {

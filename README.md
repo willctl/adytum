@@ -88,6 +88,14 @@ A bubblewrap cell runs as uid 1000 in namespaces of its own, sees `/usr` and `/e
 
 `adytum ls --json` says for every cell what isolates it: its backend, its boundary (`hypervisor`, `user_space_kernel` or `shared_kernel`), its user, its network, how its host's loopback and LAN are closed, what files it can touch, and its gaps. [Backends](docs/backends.md) ranks the open-source isolation tools on macOS and Linux and says why these.
 
+`adytum verify <cell>` tests that wall on a running cell instead of saying what it should be, from inside the cell and from its host:
+
+```text
+adytum verify adytum-build
+```
+
+It prints a line for each check with `pass`, `fail` or `n/a` and what it saw: the cell's kernel, a file made on the host for the check, egress to public addresses, model providers' APIs and cloud metadata services, container runtime sockets, variables named as a provider's credential (names only), capabilities, `NoNewPrivs`, seccomp, Firecracker's jail, and host networking. `--json` gives `{"name", "ok", "checks": [{"code", "verdict", "checked", "evidence"}]}`. It exits 1 when a check failed or could not be made (`"checked": false`), and refuses a cell that is not running. Verify a cell before it runs anything you do not trust, since programs in it answer half the questions. A pass is a minimum, not proof that nothing gets out. [The design](docs/design.md#verifying-a-cell) lists what each check covers.
+
 `--cpus`, `--memory` (MiB) and `--disk` (GiB) size a Lima or Firecracker cell; a container or microsandbox cell takes no `--disk`, since it writes to its parent's. A Firecracker cell's disk is a file in its parent, so it fits in the parent's. A cell is 2 CPUs, 2048 MiB and 10 GiB unless told otherwise, and a cell in a cell is its parent's size.
 
 `--nested-virtualization` on a Lima cell lets programs in it run VMs of their own, on a Mac with an M3 or later chip and macOS 15 or later.
@@ -158,7 +166,7 @@ async fn main() -> adytum::Result<()> {
 ## Limits
 
 - Lima cells use the `vz` VM type, so the host is a Mac. A Lima cell cannot run inside another cell yet, and there is no Apple `container`, UTM, Windows Sandbox or Hyper-V driver; [backends](docs/backends.md#next) and [the design](docs/design.md#kinds-to-come) say what each would take.
-- A process cell shares its host's kernel, has no network, and has no limit on CPU, memory or disk.
+- A process cell shares its host's kernel, has no network, and has no limit on CPU, memory or disk. It has no seccomp filter either, so `adytum verify` fails it on `seccomp`.
 - A VM is a strong wall, not a perfect one: a flaw in the hypervisor reaches the host. A container is a weaker wall than a VM: a flaw in gVisor, or in the parent's kernel for a container under runc, gives root in the parent VM, and root there can lift the parent's firewall and reach the host's loopback.
 - A wall is a label. Adytum keeps walls apart and never learns what one means, so who may use a wall is decided by whatever drives Adytum.
 - Adytum acts for the person who runs it. Anyone who can run commands as you can run `adytum` as you.

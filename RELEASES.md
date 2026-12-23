@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `adytum verify <name>` (`Cells::verify`, and the `verify` tool of `adytum mcp`) tests a running cell's wall from inside and from its host: 13 checks with stable codes, each `pass`, `fail` or `not_applicable` with what was seen, exit 1 when one failed or could not be made. New refusal: `cell_not_running`. `Driver::outside` is what a cell's host says of it, read by the container and Firecracker drivers (`container::parse_inspect`, `firecracker::parse_monitor`).
 - Process cells: `Kind::Bubblewrap` (feature `bubblewrap`) on Linux or in a Lima cell made with `bubblewrap` on (`LimaOptions::bubblewrap`, `adytum create --bubblewrap`). Each is a folder and a sandbox around every command, with no network; `adytum create --kind bubblewrap`. New refusal: `process_cell_open`.
 - `CellSpec::isolation` says what a cell keeps out; `adytum ls --json` and `adytum create --json` carry it as `isolation`, and `adytum ls` shows the boundary. `adytum doctor` has the findings `backends` and `backend-bubblewrap`, and `doctor::Machine` has `os`, `bwrap` and `userns_restricted`.
 - `SystemDrivers::process_root` says where process cells live: a folder beside the Lima folder.

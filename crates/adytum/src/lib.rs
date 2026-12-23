@@ -8,6 +8,7 @@ pub mod exec;
 mod host;
 mod model;
 pub mod policy;
+pub mod verify;
 
 #[cfg(feature = "container")]
 pub mod container;

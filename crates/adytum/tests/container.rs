@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use adytum::container::{parse_ps, Oci, CELL_USER};
+use adytum::container::{parse_inspect, parse_ps, Oci, CELL_USER};
 use adytum::testing::{failed, ok, FakeRunner};
 use adytum::{CellName, CellSpec, CellState, ContainerOptions, Driver, Error, ExecOpts, Kind, Port, RefusalCode, Resources};
 
@@ -395,4 +395,63 @@ async fn no_container_is_privileged_or_gets_a_capability_a_device_or_a_namespace
             assert!(create.windows(2).any(|w| w == pair), "{pair:?} in {create:?}");
         }
     }
+}
+
+fn native(process: &serde_json::Value, linux: &serde_json::Value) -> String {
+    serde_json::json!([{ "ID": "abc", "Runtime": { "Name": "io.containerd.runsc.v1" }, "Spec": { "process": process, "linux": linux } }]).to_string()
+}
+
+#[tokio::test]
+async fn nerdctls_own_record_says_how_a_container_was_made() {
+    let closed = native(
+        &serde_json::json!({ "noNewPrivileges": true, "capabilities": {} }),
+        &serde_json::json!({ "maskedPaths": ["/proc/kcore"], "namespaces": [{ "type": "pid" }, { "type": "network" }] }),
+    );
+    let (oci, fake) = driver(FakeRunner::new(move |_| ok(&closed)));
+    let seen = oci.outside(&name()).await.unwrap();
+    assert_eq!(fake.argv(), [strs(&["nerdctl", "inspect", "--mode", "native", NAME])]);
+    assert_eq!(seen.runtime.as_deref(), Some("io.containerd.runsc.v1"));
+    assert_eq!((seen.privileged, seen.host_network, seen.no_new_privs), (Some(false), Some(false), Some(true)));
+    assert_eq!((seen.devices, seen.capabilities), (Some(vec![]), Some(vec![])));
+
+    let open = native(
+        &serde_json::json!({ "capabilities": { "bounding": ["CAP_SYS_ADMIN"], "effective": ["CAP_SYS_ADMIN"] } }),
+        &serde_json::json!({ "devices": [{ "path": "/dev/kvm" }], "namespaces": [{ "type": "pid" }] }),
+    );
+    let seen = parse_inspect(&open).unwrap();
+    assert_eq!((seen.privileged, seen.host_network, seen.no_new_privs), (Some(true), Some(true), Some(false)));
+    assert_eq!((seen.devices, seen.capabilities), (Some(strs(&["/dev/kvm"])), Some(strs(&["CAP_SYS_ADMIN"]))));
+}
+
+#[test]
+fn dockers_record_says_how_a_container_was_made_and_what_it_leaves_out_stays_unknown() {
+    let entry = |host: serde_json::Value| serde_json::json!([{ "HostConfig": host }]).to_string();
+    let closed = serde_json::json!({ "Runtime": "runsc", "Privileged": false, "CapAdd": null, "CapDrop": ["ALL"], "Devices": [], "NetworkMode": "none", "SecurityOpt": ["no-new-privileges"] });
+    let seen = parse_inspect(&entry(closed)).unwrap();
+    assert_eq!((seen.privileged, seen.host_network, seen.no_new_privs), (Some(false), Some(false), Some(true)));
+    assert_eq!((seen.devices, seen.capabilities), (Some(vec![]), Some(vec![])));
+    let open = serde_json::json!({ "Privileged": true, "CapAdd": ["NET_ADMIN"], "CapDrop": ["ALL"], "Devices": [{ "PathOnHost": "/dev/kvm" }, {}], "NetworkMode": "host", "SecurityOpt": null });
+    let seen = parse_inspect(&entry(open)).unwrap();
+    assert_eq!((seen.privileged, seen.host_network, seen.no_new_privs), (Some(true), Some(true), Some(false)));
+    assert_eq!((seen.devices, seen.capabilities), (Some(strs(&["/dev/kvm", "something unnamed"])), Some(strs(&["NET_ADMIN"]))));
+    // Without ALL dropped it holds docker's default set, which CapAdd leaves out.
+    let kept = parse_inspect(&entry(serde_json::json!({ "CapAdd": null, "CapDrop": ["CHOWN"] }))).unwrap();
+    assert_eq!(kept.capabilities, Some(strs(&["the-default-set"])));
+    // It has the network of a container that may be on the host's.
+    assert_eq!(parse_inspect(&entry(serde_json::json!({ "NetworkMode": "container:abc" }))).unwrap().host_network, None);
+    let seen = parse_inspect(&entry(serde_json::json!({}))).unwrap();
+    assert_eq!((seen.privileged, seen.host_network, seen.no_new_privs, seen.devices, seen.capabilities), (None, None, None, None, None));
+    for bad in ["", "[]", "{}", "[{}]", "[{},{}]"] {
+        assert!(parse_inspect(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_record_of_a_shape_adytum_does_not_know_stays_unknown() {
+    let seen = parse_inspect(&native(
+        &serde_json::json!({ "noNewPrivileges": true, "capabilities": { "bounding": { "CAP_SYS_ADMIN": true } } }),
+        &serde_json::json!({ "maskedPaths": ["/proc/kcore"], "devices": { "/dev/kvm": {} }, "namespaces": [{ "type": "network", "path": "/proc/1/ns/net" }] }),
+    ))
+    .unwrap();
+    assert_eq!((seen.capabilities, seen.devices, seen.host_network), (None, None, None), "a namespace it joined may be the host's");
 }

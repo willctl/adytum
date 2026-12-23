@@ -31,6 +31,8 @@ pub enum RefusalCode {
     OpenContainerHere,
     CloneSourceMissing,
     CloneHasCells,
+    /// Only a running cell can be verified, and verifying starts nothing.
+    CellNotRunning,
     /// A bubblewrap cell has no network to fence, so it is always sealed.
     ProcessCellOpen,
     /// A person is viewing the screen an agent tried to drive.
@@ -72,6 +74,7 @@ impl RefusalCode {
             Self::OpenContainerHere => "open_container_here",
             Self::CloneSourceMissing => "clone_source_missing",
             Self::CloneHasCells => "clone_has_cells",
+            Self::CellNotRunning => "cell_not_running",
             Self::ProcessCellOpen => "process_cell_open",
             Self::ScreenInUse => "screen_in_use",
             Self::NoBrowser => "no_browser",
@@ -135,6 +138,7 @@ mod tests {
             (RefusalCode::OpenContainerHere, "open_container_here"),
             (RefusalCode::CloneSourceMissing, "clone_source_missing"),
             (RefusalCode::CloneHasCells, "clone_has_cells"),
+            (RefusalCode::CellNotRunning, "cell_not_running"),
             (RefusalCode::ProcessCellOpen, "process_cell_open"),
             (RefusalCode::ScreenInUse, "screen_in_use"),
             (RefusalCode::NoBrowser, "no_browser"),

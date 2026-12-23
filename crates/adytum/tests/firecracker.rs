@@ -8,7 +8,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use adytum::firecracker::{config, free_net, parse_bounds, parse_records, parse_units, veth_addresses, Firecracker, Record, BASE_ROOTFS, CELLS, NAMESPACE_RULES, RELAY, VMM_ID};
+use adytum::firecracker::{
+    config, free_net, parse_bounds, parse_monitor, parse_records, parse_units, veth_addresses, Firecracker, Record, BASE_ROOTFS, CELLS, NAMESPACE_RULES, RELAY, VMM_ID,
+};
 use adytum::testing::{failed, ok, Call, FakeRunner};
 use adytum::{CellId, CellName, CellSpec, Driver, Error, ExecOpts, GuestUser, Kind, Mount, Port, Resources};
 
@@ -352,4 +354,30 @@ fn a_guest_has_no_console_no_snapshot_and_nothing_of_its_hosts_but_a_disk_a_card
         let boot = config["boot-source"]["boot_args"].as_str().unwrap();
         assert!(boot.contains("8250.nr_uarts=0") && !boot.contains("console="), "{boot}");
     }
+}
+
+#[tokio::test]
+async fn a_cells_monitor_is_read_from_its_units_process() {
+    const STATUS: &str = "Name:\tfirecracker\nUid:\t64000\t64000\t64000\t64000\nNoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\n";
+    let answers = |pid: &'static str| {
+        Arc::new(FakeRunner::new(move |call: &Call| match (call.argv[0].as_str(), call.argv.last().unwrap().as_str()) {
+            ("systemctl", _) => ok(pid),
+            ("cat", "/proc/412/status") => ok(STATUS),
+            ("cat", _) => ok("0::/system.slice/adytum-firecracker-adytum-test-f.service\n"),
+            ("readlink", _) => ok("mnt:[5]\nnet:[6]\nmnt:[1]\nnet:[2]\n"),
+            ("ls", "/proc/412/root/") => ok("config.json\ndev\nvmlinux\n"),
+            _ => failed(1, "not asked for"),
+        }))
+    };
+    let seen = Firecracker::new(answers("412\n")).outside(&name()).await.unwrap().monitor.unwrap();
+    assert_eq!((seen.uid, seen.seccomp, seen.no_new_privs), (Some(VMM_ID), Some(2), Some(1)));
+    assert_eq!((seen.own_mounts, seen.own_network, seen.own_cgroup), (Some(true), Some(true), Some(true)));
+    assert_eq!(seen.root, strs(&["config.json", "dev", "vmlinux"]));
+    // systemd says 0 for a unit with no process.
+    assert!(Firecracker::new(answers("0\n")).outside(&name()).await.is_err());
+
+    let shared = parse_monitor(&name(), STATUS, "0::/user.slice/x.scope\n", "mnt:[1]\nnet:[2]\nmnt:[1]\nnet:[2]\n", "etc\n");
+    assert_eq!((shared.own_mounts, shared.own_network, shared.own_cgroup), (Some(false), Some(false), Some(false)));
+    let unread = parse_monitor(&name(), "", "", "", "");
+    assert_eq!((unread.uid, unread.seccomp, unread.own_mounts, unread.own_network, unread.own_cgroup), (None, None, None, None, None));
 }
