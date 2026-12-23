@@ -29,7 +29,7 @@ The guest kernel, `firecracker-kernel`, is the newest of its line, 6.1. Firecrac
 ## Moving a pin
 
 1. Take the entry from `scripts/outdated.py --next`, and compare its sha256 with the publisher's list where there is one: `SHA256SUMS` beside Ubuntu's images, `checksums.sha256` on microsandbox's release, and the `.sha256.txt` beside each Firecracker archive.
-2. For microsandbox and Firecracker, change the driver's `VERSION` (and `LIBKRUNFW_VERSION`, `KERNEL`), which a test holds to `pins.json`.
+2. For microsandbox and Firecracker, change the driver's `VERSION` (and Firecracker's `KERNEL`), which a test holds to `pins.json`. microsandbox's `LIBKRUNFW_VERSION` is the end of the library's file name in the archive; only the live test shows it is right, so read it with `tar tzf`.
 3. Run the live tests the row names.
 4. Remove the row, or correct it: a test holds its "Pinned" to what is pinned.
 
