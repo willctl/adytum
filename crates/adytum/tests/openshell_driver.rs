@@ -1,5 +1,5 @@
 //! The OpenShell driver against a fake runner. The argument lists come from
-//! OpenShell 0.1.4's help text; no OpenShell was at hand to check them on.
+//! OpenShell 0.1.14's help text; no gateway was at hand to run them on.
 
 #![expect(clippy::expect_used, reason = "test helpers fail where they stand, as a test does")]
 

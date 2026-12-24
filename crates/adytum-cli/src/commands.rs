@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use adytum::{Cell, CellName, CellSpec, CellState, ContainerOptions, GuestUser, Kind, LimaOptions, MicrosandboxOptions, OciImage, Port, Resources, Runtime, Wall, WslOptions};
 use adytum::{Cells, ExecOpts, Report};
@@ -60,6 +61,7 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
             format!("adytum {} ({})", env!("CARGO_PKG_VERSION"), env!("ADYTUM_COMMIT")),
         )),
         Command::Doctor => doctor().await,
+        Command::Verify(name) => verify(ctx, err, &name).await,
         Command::Create(args) => create(ctx, err, &args).await,
         Command::Start(name) => {
             let name = name.parse::<CellName>()?;
@@ -84,9 +86,10 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
             let wall = wall.map(|w| w.parse::<Wall>().map_err(|e| usage(format!("{e}."), "Write a wall like wall_work."))).transpose()?;
             clone(ctx, err, &from, to, wall, &ports).await
         }
-        Command::Exec { name, argv, root, detach: false } => exec(ctx, &name, &argv, root, out, err, json).await,
-        Command::Exec { name, argv, root, detach: true } => detached(ctx, &name, &argv, root, err).await,
+        Command::Exec { name, argv, root, detach: false, limit_s } => exec(ctx, &name, &argv, root, limit(limit_s), out, err, json).await,
+        Command::Exec { name, argv, root, detach: true, limit_s } => detached(ctx, &name, &argv, root, limit(limit_s), err).await,
         Command::View { name, open } => view(ctx, &name, open, out, err, json).await,
+        Command::Egress { name, allow, allow_model_api, proxy_port } => egress(ctx, &name, &allow, allow_model_api, proxy_port, out, err, json).await,
         Command::Screen { name, action, shared } => screen(ctx, &name, action, shared, out, err, json).await,
         Command::Clipboard { name, action } => clipboard(ctx, &name, action, out, err, json).await,
         Command::Browser { name, action, args, shared, timeout_s } => browser(ctx, &name, &action, args, shared, timeout_s, err).await,
@@ -123,6 +126,17 @@ async fn doctor() -> Result<Done, Failure> {
     checks.extend(adytum::doctor::checks(&adytum::doctor::gather().await));
     let failed = adytum::doctor::has_failure(&checks);
     Ok(Done { json: json!({ "ok": !failed, "checks": checks }), text: adytum::doctor::render_human(&checks).trim_end().to_owned(), exit: i32::from(failed) })
+}
+
+/// Exit 1 when a check failed or could not be made.
+async fn verify(ctx: &Context, err: &mut dyn Write, name: &str) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    let session = Session::open(ctx, err).await?;
+    let found = session.cells.verify(&name).await?;
+    let text = adytum::verify::render_human(&found).trim_end().to_owned();
+    let mut done = session.done(json!({ "name": found.name, "ok": found.ok, "checks": found.checks }), text);
+    done.exit = i32::from(!found.ok);
+    Ok(done)
 }
 
 fn usage(message: impl Into<String>, fix: impl Into<String>) -> Failure {
@@ -328,18 +342,41 @@ async fn clone(ctx: &Context, err: &mut dyn Write, from: &CellName, to: CellName
     ))
 }
 
+fn limit(seconds: Option<u32>) -> Option<Duration> {
+    seconds.map(|s| Duration::from_secs(u64::from(s)))
+}
+
 /// Input that is not a terminal is forwarded to the command through a
 /// stream, and its output is written as it comes. The exit code is the
-/// command's own, or 1 when it did not exit by itself.
-async fn exec(ctx: &Context, name: &str, argv: &[String], root: bool, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
+/// command's own, or 1 when it did not exit by itself. A command that
+/// passes `limit` takes its cell with it: a program it started may have
+/// left its process group, and only a stop ends every one.
+#[expect(clippy::too_many_arguments, reason = "one command's options, read once")]
+async fn exec(ctx: &Context, name: &str, argv: &[String], root: bool, limit: Option<Duration>, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
     let name = name.parse::<CellName>()?;
     let session = Session::open(ctx, err).await?;
     let driver = session.cells.driver_of(&name)?;
     let input = ctx.input.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    let output = match input {
-        Some(input) => forward(&*driver, &name, argv, root, input, if json { None } else { Some((&mut *out, &mut *err)) }).await?,
-        None => driver.exec(&name, argv, ExecOpts { root, ..ExecOpts::default() }).await?,
+    let ran = match input {
+        Some(input) => forward(&*driver, &name, argv, root, limit, input, if json { None } else { Some((&mut *out, &mut *err)) }).await,
+        None => driver.exec(&name, argv, ExecOpts { root, deadline: limit, ..ExecOpts::default() }).await,
     };
+    let why = match &ran {
+        Ok(output) if output.timed_out => Some("ran past its limit"),
+        Err(e) if lost(e) => Some("was lost sight of before its limit"),
+        _ => None,
+    };
+    if let (Some(why), Some(_)) = (why, limit) {
+        if let Err(e) = session.cells.stop(&name).await {
+            let _ = writeln!(err, "adytum: the command {why}, and {name} could not be stopped, so what the command started may still run.");
+            return Err(e.into());
+        }
+        if ran.is_err() {
+            let _ = writeln!(err, "adytum: the command {why}, so {name} was stopped, with everything that ran in it.");
+        }
+    }
+    let output = ran?;
+    let over = limit.filter(|_| output.timed_out);
     let exit = match (output.success(), output.status) {
         (true, _) => 0,
         (false, Some(code)) if code != 0 => code,
@@ -347,31 +384,47 @@ async fn exec(ctx: &Context, name: &str, argv: &[String], root: bool, out: &mut 
     };
     if json {
         let status = output.status;
-        let mut done = session.done(json!({ "name": name, "status": status, "stdout": output.stdout_lossy(), "stderr": output.stderr_lossy() }), String::new());
+        let mut done =
+            session.done(json!({ "name": name, "status": status, "timed_out": over.is_some(), "stdout": output.stdout_lossy(), "stderr": output.stderr_lossy() }), String::new());
         done.exit = exit;
         return Ok(done);
     }
     let _ = out.write_all(&output.stdout);
     let _ = err.write_all(&output.stderr);
-    if exit != 0 {
+    if let Some(limit) = over {
+        let _ = writeln!(err, "adytum: the command ran past its limit of {} s, so {name} was stopped, with everything that ran in it.", limit.as_secs());
+    } else if exit != 0 {
         let how = output.status.map_or_else(|| "was stopped".to_owned(), |s| format!("exited with status {s}"));
         let _ = writeln!(err, "adytum: the command {how}.");
     }
     Ok(Done { json: json!({}), text: String::new(), exit })
 }
 
+/// Whether `e` ended only this machine's side of a command, as when its
+/// output was too much or its stream broke: nobody would be left to keep its
+/// limit. Any other error came before the command started.
+fn lost(e: &adytum::Error) -> bool {
+    matches!(e, adytum::Error::Tool { status: None, .. } | adytum::Error::Child { .. } | adytum::Error::Io { .. })
+}
+
 /// Runs `argv` on a stream: `input` goes to its stdin, and its stdout and
 /// stderr go to `shown` as they come, or into the returned output when
-/// `shown` is `None`.
+/// `shown` is `None`. `limit` counts from the start, whatever the command
+/// does with its input and output.
 async fn forward(
     driver: &dyn adytum::Driver,
     name: &CellName,
     argv: &[String],
     root: bool,
+    limit: Option<Duration>,
     mut input: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     shown: Option<(&mut dyn Write, &mut dyn Write)>,
-) -> Result<adytum::exec::Output, Failure> {
+) -> Result<adytum::exec::Output, adytum::Error> {
+    /// For a command that was killed to be seen to end; the stop of its cell
+    /// waits for no more.
+    const END: Duration = Duration::from_secs(5);
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let started = tokio::time::Instant::now();
     let mut duplex = driver.stream(name, argv, ExecOpts { root, ..ExecOpts::default() }).await?;
     let (mut out, mut err) = shown.map_or((None, None), |(o, e)| (Some(o), Some(e)));
     let mut errors = if err.is_some() { duplex.take_stderr() } else { None };
@@ -407,18 +460,43 @@ async fn forward(
     };
     // The command's output ending is the end, as with ssh: input that never
     // closes, such as a script's inherited stdin, must not hold it open.
+    let mut timed_out = false;
     let drained = {
         let work = async { tokio::join!(drain, show_errors).0 };
-        tokio::pin!(feed, work);
+        let time_up = async {
+            match limit {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(feed, work, time_up);
         let mut fed = false;
         loop {
             tokio::select! {
                 drained = &mut work => break drained,
                 () = &mut feed, if !fed => fed = true,
+                () = &mut time_up => {
+                    timed_out = true;
+                    break Ok(());
+                }
             }
         }
     };
-    let mut output = from.unsplit(to).finish().await?;
+    let mut duplex = from.unsplit(to);
+    // A command may close its output and go on.
+    let left = limit.map(|limit| limit.saturating_sub(started.elapsed()));
+    let mut output = match left {
+        _ if timed_out => {
+            duplex.kill();
+            tokio::time::timeout(END, duplex.finish()).await.ok().and_then(Result::ok).unwrap_or_default()
+        }
+        Some(left) => tokio::time::timeout(left, duplex.finish()).await.unwrap_or_else(|_| {
+            timed_out = true;
+            Ok(adytum::exec::Output::default())
+        })?,
+        None => duplex.finish().await?,
+    };
+    output.timed_out |= timed_out;
     drained?;
     output.stdout = kept;
     Ok(output)
@@ -455,6 +533,45 @@ async fn view(ctx: &Context, name: &str, open: bool, out: &mut dyn Write, err: &
     until_interrupted().await;
     view.close().await?;
     Ok(Done { json: Value::Null, text: String::new(), exit: 0 })
+}
+
+/// Says where the proxy is and what it lets through, then carries the
+/// cell's connections until interrupted. As with a view, `--json`'s one
+/// object comes first.
+#[expect(clippy::too_many_arguments, reason = "each is one option of the command")]
+async fn egress(
+    ctx: &Context,
+    name: &str,
+    allow: &[String],
+    allow_model_api: bool,
+    proxy_port: Option<u16>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    json: bool,
+) -> Result<Done, Failure> {
+    use adytum::egress::{Allowlist, Destination, Egress, PORT};
+    let name = name.parse::<CellName>()?;
+    let entries = allow.iter().map(|a| a.parse::<Destination>()).collect::<Result<Vec<_>, _>>()?;
+    let list = Allowlist::new(entries, allow_model_api).map_err(adytum::Error::from)?;
+    let session = Session::open(ctx, err).await?;
+    let spec = session.recorded(&name)?;
+    // Before a driver is asked for, so a refusal never depends on one.
+    adytum::egress::check_cell(&spec)?;
+    let allowed: Vec<String> = list.entries().iter().map(ToString::to_string).collect();
+    let mut route = Egress::open(session.cells.driver_of(&name)?, &spec, list, &ctx.home, proxy_port.unwrap_or(PORT)).await?;
+    let log = Egress::denials_path(&ctx.home, &name);
+    let line = if json {
+        json!({ "name": name, "proxy": route.url(), "allow": allowed, "denials": log }).to_string()
+    } else {
+        let reach = if allowed.is_empty() { "nothing (no --allow)".to_owned() } else { allowed.join(", ") };
+        format!("{name}: HTTPS_PROXY={} reaches {reach}; refusals go to {}; Ctrl-C to close", route.url(), log.display())
+    };
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+    tokio::select! {
+        () = until_interrupted() => Ok(Done { json: Value::Null, text: String::new(), exit: 0 }),
+        why = route.closed() => Err(why.into()),
+    }
 }
 
 async fn until_interrupted() {
@@ -541,7 +658,7 @@ fn in_home(lima: bool, path: &str) -> Result<String, Failure> {
 /// Starts `argv` in a Lima cell as a systemd unit of its own and returns,
 /// for a program that keeps running, such as a browser or a clipboard
 /// owner: a plain `exec` waits until every process holding its output ends.
-async fn detached(ctx: &Context, name: &str, argv: &[String], root: bool, err: &mut dyn Write) -> Result<Done, Failure> {
+async fn detached(ctx: &Context, name: &str, argv: &[String], root: bool, limit: Option<Duration>, err: &mut dyn Write) -> Result<Done, Failure> {
     let name = name.parse::<CellName>()?;
     let session = Session::open(ctx, err).await?;
     let Kind::Lima(options) = session.recorded(&name)?.kind else {
@@ -553,6 +670,11 @@ async fn detached(ctx: &Context, name: &str, argv: &[String], root: bool, err: &
     if !root {
         let home = format!("HOME={}", adytum::lima::CELL_HOME);
         line.extend(["--uid", "cell", "--gid", "cell", "--working-directory", adytum::lima::CELL_HOME, "--setenv", &home].iter().map(|s| (*s).to_owned()));
+    }
+    // systemd ends every process of the unit then, those that left the
+    // command's process group too.
+    if let Some(limit) = limit {
+        line.extend(["-p".to_owned(), format!("RuntimeMaxSec={}", limit.as_secs()), "-p".to_owned(), "TimeoutStopSec=5".to_owned()]);
     }
     if options.desktop {
         line.extend(["--setenv".to_owned(), format!("DISPLAY={}", adytum::lima::DISPLAY)]);
@@ -637,7 +759,7 @@ async fn screen(ctx: &Context, name: &str, action: ScreenAction, shared: bool, o
             (json!({ "typed": text.chars().count() }), format!("typed {} characters", text.chars().count()))
         }
         ScreenAction::Wait { timeout_s } => {
-            let settled = desktop.wait(std::time::Duration::from_secs(1), std::time::Duration::from_secs(u64::from(timeout_s))).await?;
+            let settled = desktop.wait(Duration::from_secs(1), Duration::from_secs(u64::from(timeout_s))).await?;
             (json!({ "settled": settled }), if settled { "the screen is still".to_owned() } else { format!("the screen was still changing after {timeout_s} s") })
         }
         ScreenAction::Status => {
@@ -680,7 +802,7 @@ async fn browser(ctx: &Context, name: &str, action: &str, args: Option<String>, 
         desktop.hand_setup().await?;
         return Ok(session.done(json!({ "name": name, "setup": true }), format!("{name} has the Adytum hand; it loads when Firefox next starts")));
     }
-    let mut result = desktop.browser(action, &args, std::time::Duration::from_secs(u64::from(timeout_s)), shared).await?;
+    let mut result = desktop.browser(action, &args, Duration::from_secs(u64::from(timeout_s)), shared).await?;
     if action == "screenshot" {
         if let Some(file) = args["file"].as_str() {
             let png = adytum::lima::desktop::hand::png_of(&result)?;

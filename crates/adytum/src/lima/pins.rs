@@ -128,6 +128,42 @@ mod tests {
         assert!(gvisor(Arch::X86_64).is_none());
     }
 
+    /// docs/versions.md says why a pin stays behind, so its rows name what is pinned now.
+    #[cfg(all(feature = "doctor", feature = "firecracker"))]
+    #[test]
+    fn the_table_of_held_versions_names_what_is_pinned() {
+        const DOC: &str = include_str!("../../../../docs/versions.md");
+        let part = |location: &str, at: usize| location.split('/').nth(at).unwrap().to_owned();
+        let packages = crate::wsl::packages(Arch::X86_64);
+        let package = |name: &str| {
+            let file = packages.iter().find_map(|p| p.location.rsplit('/').next().filter(|f| f.starts_with(&format!("{name}_")))).unwrap();
+            file.split('_').nth(1).unwrap().to_owned()
+        };
+        let rows: Vec<(&str, &str)> = DOC
+            .lines()
+            .filter_map(|line| {
+                let mut cells = line.strip_prefix("| `")?.split(" | ");
+                Some((cells.next()?.trim_end_matches('`'), cells.next()?))
+            })
+            .collect();
+        assert!(!rows.is_empty(), "the table was not found");
+        for (name, pinned) in rows {
+            let now = match name {
+                DEFAULT_IMAGE => part(&image(name).unwrap().location, 5).replace("release-", ""),
+                "gvisor" => gvisor(Arch::Aarch64).unwrap().version,
+                "microsandbox" => crate::microsandbox::VERSION.to_owned(),
+                "firecracker" => crate::firecracker::VERSION.to_owned(),
+                "firecracker-rootfs" => part(&firecracker(Arch::X86_64).unwrap().rootfs.location, 5),
+                "lima" => crate::doctor::KNOWN_LIMA_VERSIONS.join(", "),
+                "nftables" | "libnftables1" => package(name),
+                // The lock file and the live tests hold these.
+                "rusqlite" | "debian:bookworm-slim" => continue,
+                other => panic!("{other} has a row, and this test does not know where it is pinned"),
+            };
+            assert_eq!(pinned, now, "{name}");
+        }
+    }
+
     #[test]
     fn the_default_image_is_pinned() {
         assert!(image(DEFAULT_IMAGE).is_some());

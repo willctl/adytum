@@ -66,6 +66,15 @@ adytum create adytum-win --kind wsl
 adytum start adytum-win && adytum exec adytum-win -- id -un    # cell
 ```
 
+A sealed container, microsandbox or Firecracker cell can be given a few places to reach, and nothing else, while `adytum egress` runs:
+
+```text
+adytum egress adytum-py --allow pypi.org:443 --allow files.pythonhosted.org:443
+adytum exec adytum-py -- env HTTPS_PROXY=http://127.0.0.1:3128 pip download six
+```
+
+The cell still has no network. A program on its own loopback carries each connection to `adytum` on this machine, which connects only to the hosts and ports named, never to this machine, a private address or a cloud's metadata, and writes one line for each refusal in `~/.adytum/egress/<cell>.jsonl`, where the cell cannot reach it. A model provider's API is refused unless you pass `--allow-model-api`, since a call to one can fetch from and send to anywhere. The image needs `python3`. [The design](docs/design.md#egress) says what each kind of cell can reach and what an allowlist cannot stop.
+
 A process cell is a folder and a sandbox around each command, with no network at all, so it is always sealed and starts at once:
 
 ```text
@@ -78,6 +87,14 @@ adytum exec adytum-build -- id -u                  # 1000, in a user namespace o
 A bubblewrap cell runs as uid 1000 in namespaces of its own, sees `/usr` and `/etc` read-only and its own folder at `/home/cell`, and its processes end with its command. It shares the host's kernel, which a VM does not. A bubblewrap cell runs on Linux directly, or in a Lima cell made with `--bubblewrap`.
 
 `adytum ls --json` says for every cell what isolates it: its backend, its boundary (`hypervisor`, `user_space_kernel` or `shared_kernel`), its user, its network, how its host's loopback and LAN are closed, what files it can touch, and its gaps. [Backends](docs/backends.md) ranks the open-source isolation tools on macOS and Linux and says why these.
+
+`adytum verify <cell>` tests that wall on a running cell instead of saying what it should be, from inside the cell and from its host:
+
+```text
+adytum verify adytum-build
+```
+
+It prints a line for each check with `pass`, `fail` or `n/a` and what it saw: the cell's kernel, a file made on the host for the check, egress to public addresses, model providers' APIs and cloud metadata services, container runtime sockets, variables named as a provider's credential (names only), capabilities, `NoNewPrivs`, seccomp, Firecracker's jail, and host networking. `--json` gives `{"name", "ok", "checks": [{"code", "verdict", "checked", "evidence"}]}`. It exits 1 when a check failed or could not be made (`"checked": false`), and refuses a cell that is not running. Verify a cell before it runs anything you do not trust, since programs in it answer half the questions. A pass is a minimum, not proof that nothing gets out. [The design](docs/design.md#verifying-a-cell) lists what each check covers.
 
 `--cpus`, `--memory` (MiB) and `--disk` (GiB) size a Lima or Firecracker cell; a container or microsandbox cell takes no `--disk`, since it writes to its parent's. A Firecracker cell's disk is a file in its parent, so it fits in the parent's. A cell is 2 CPUs, 2048 MiB and 10 GiB unless told otherwise, and a cell in a cell is its parent's size.
 
@@ -101,7 +118,7 @@ adytum mcp adytum-ff                         # all of it, as an MCP server on st
 
 While a person is connected through `adytum view`, `adytum screen` input is refused with `screen_in_use`, unless `--shared` says the two are working together; `adytum screen <cell> status` says whether someone is viewing. Typed text and clipboard text go in on stdin, never as arguments. A desktop cell made before the window manager and screen tools were part of the desktop gets them from `adytum screen <cell> setup`. [The Firefox recipe](docs/recipes/firefox.md) puts Firefox in a desktop cell as a normal browser, driven through the Adytum hand (an extension the owner sees at work) and at the screen, with `adytum browser`, and [operating a cell](docs/operating.md) says how a person and an agent share one.
 
-`adytum exec --root` runs a command as root, for provisioning. `adytum exec --detach` starts a command in a Lima cell as a systemd unit of its own and returns, for a program that keeps running, such as a browser: a plain `exec` waits until every process that holds its output has ended.
+`adytum exec --root` runs a command as root, for provisioning. `adytum exec --detach` starts a command in a Lima cell as a systemd unit of its own and returns, for a program that keeps running, such as a browser: a plain `exec` waits until every process that holds its output has ended. `adytum exec --timeout 600` gives the command 600 seconds from its start; if it still runs then, Adytum stops the cell, with everything in it, and exits with 1.
 
 `adytum exec` forwards its stdin to the command when stdin is not a terminal, and shows the command's output as it comes, so `tar -c -f - ./t | adytum exec adytum-web -- tar -x -f - -C /home/cell` unpacks in the cell without a file on the way.
 
@@ -149,11 +166,11 @@ async fn main() -> adytum::Result<()> {
 ## Limits
 
 - Lima cells use the `vz` VM type, so the host is a Mac. A Lima cell cannot run inside another cell yet, and there is no Apple `container`, UTM, Windows Sandbox or Hyper-V driver; [backends](docs/backends.md#next) and [the design](docs/design.md#kinds-to-come) say what each would take.
-- A process cell shares its host's kernel, has no network, and has no limit on CPU, memory or disk.
+- A process cell shares its host's kernel, has no network, and has no limit on CPU, memory or disk. It has no seccomp filter either, so `adytum verify` fails it on `seccomp`.
 - A VM is a strong wall, not a perfect one: a flaw in the hypervisor reaches the host. A container is a weaker wall than a VM: a flaw in gVisor, or in the parent's kernel for a container under runc, gives root in the parent VM, and root there can lift the parent's firewall and reach the host's loopback.
 - A wall is a label. Adytum keeps walls apart and never learns what one means, so who may use a wall is decided by whatever drives Adytum.
 - Adytum acts for the person who runs it. Anyone who can run commands as you can run `adytum` as you.
-- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox, Firecracker or WSL cell, which has no network. The firewall closes the host and private networks, not the internet.
+- A cell has no IPv6 and reaches the internet, unless it is a sealed container, microsandbox, Firecracker or WSL cell, which has no network. A sealed Lima cell reaches the internet too. The firewall closes the host, private networks and cloud metadata, not the internet.
 - A VM needs about 20 GiB free where `ADYTUM_HOME` lives.
 
 [The design](docs/design.md) says what Adytum promises and why. To work on Adytum, see [CONTRIBUTING.md](CONTRIBUTING.md).

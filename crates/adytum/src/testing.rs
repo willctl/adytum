@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncWrite, DuplexStream};
 
 use crate::exec::{Command, Duplex, DuplexControl, Output, Runner};
+use crate::verify::Outside;
 use crate::{CellId, CellName, CellSpec, CellState, Driver, Drivers, Error, ExecOpts, GuestUser, Host, KindName, Listed};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,6 +224,7 @@ struct FakeState {
     ids: BTreeMap<CellName, CellId>,
     faults: Vec<(Op, Leaves)>,
     list_faults: Vec<Option<CellName>>,
+    outside: Outside,
     calls: Vec<DriverCall>,
 }
 
@@ -289,6 +291,11 @@ impl FakeDriver {
     /// machine), as when a daemon there is down.
     pub fn fail_next_list(&self, host: Option<&CellName>) {
         lock(&self.state).list_faults.push(host.cloned());
+    }
+
+    /// What every cell's host says of it, for `Cells::verify`.
+    pub fn set_outside(&self, outside: Outside) {
+        lock(&self.state).outside = outside;
     }
 
     pub fn state(&self, name: &CellName) -> Option<CellState> {
@@ -481,6 +488,16 @@ impl Driver for FakeDriver {
             }
             Ok(())
         })
+    }
+
+    async fn outside(&self, name: &CellName) -> Result<Outside, Error> {
+        let st = lock(&self.state);
+        self.reach(&st)?;
+        if st.cells.contains_key(name) {
+            Ok(st.outside.clone())
+        } else {
+            Err(Error::NotFound { name: name.to_string() })
+        }
     }
 
     async fn clone_cell(&self, from: &CellName, to: &CellSpec, id: &CellId) -> Result<(), Error> {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Tighter walls, and a way to test them.
+  - **What to do:** make Lima, WSL and microsandbox cells again, since each keeps the network rules it was made with, and make containers again for the new memory limit. A Firecracker cell gets its new limits at its next start. `adytum verify <name>` shows what a running cell holds.
+  - **Not run on a real cell yet:** `adytum verify`, `adytum egress`, `adytum exec --timeout`, the new network rules, the limits on a Firecracker cell and a container's swap, and the end of a bubblewrap cell's commands. They are tested against fakes and programs on the test machine, so try them on a cell you can lose first.
+  - `adytum verify <name>` (`Cells::verify`, and the `verify` tool of `adytum mcp`) tests a running cell's wall from inside and from its host: 13 checks with stable codes, and exit 1 when one failed or could not be made. A bubblewrap cell fails `seccomp`, since it has no filter. New refusal: `cell_not_running`.
+  - `adytum egress <name> --allow host:port` (`egress::Egress`) gives a sealed container, microsandbox or Firecracker cell a way to the places named and nothing else, and writes each refusal to `<ADYTUM_HOME>/egress/<name>.jsonl` on this machine. New refusals: `egress_never`, `egress_model_api` (unless `--allow-model-api`) and `egress_open_cell`.
+  - Open cells no longer reach Azure's host agent at 168.63.129.16, nor, for Lima, WSL and microsandbox cells, 192.0.0.0/24. A Lima or WSL cell drops link-local before it accepts the resolvers and subnets its own files name, and a Lima cell drops IPv6.
+  - `adytum exec --timeout S` stops the cell, with everything in it, when the command still runs after S seconds; with `--detach` systemd ends that unit alone. `adytum exec --json` has `timed_out`. In a Lima cell, `ExecOpts::deadline` ends the command in the guest too.
+  - A size of 0, which docker and nerdctl read as no limit, is refused for every kind (`no_limit`), and a Firecracker cell has at most 32 CPUs (`cell_too_big`). A container's memory limit counts its swap. A Firecracker cell's unit bounds its monitor, and a cell whose sizes cannot be read is not started.
+  - Stopping or removing a bubblewrap cell ends the commands that run in it, and needs `pkill` (procps) on its host. A stop only marked the cell stopped before.
+  - `adytum doctor` on Linux has `host-cpu`, `host-swap`, `host-kvm` and `host-nested`.
+  - `adytum create` refuses a switch that belongs to another command, such as `--root`, instead of ignoring it.
+  - Builds with Rust 1.100.1. `scripts/outdated.py` lists every pin beside the newest release, and `docs/versions.md` says why each held pin stays.
 - Process cells: `Kind::Bubblewrap` (feature `bubblewrap`) on Linux or in a Lima cell made with `bubblewrap` on (`LimaOptions::bubblewrap`, `adytum create --bubblewrap`). Each is a folder and a sandbox around every command, with no network; `adytum create --kind bubblewrap`. New refusal: `process_cell_open`.
 - `CellSpec::isolation` says what a cell keeps out; `adytum ls --json` and `adytum create --json` carry it as `isolation`, and `adytum ls` shows the boundary. `adytum doctor` has the findings `backends` and `backend-bubblewrap`, and `doctor::Machine` has `os`, `bwrap` and `userns_restricted`.
 - `SystemDrivers::process_root` says where process cells live: a folder beside the Lima folder.

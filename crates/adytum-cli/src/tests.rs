@@ -390,6 +390,30 @@ async fn a_container_in_a_cell_keeps_its_wall_and_seal_and_shows_under_it() {
 }
 
 #[tokio::test]
+async fn an_allowlist_is_refused_before_anything_runs() {
+    let rig = Rig::new("egress");
+    for (line, code) in [
+        ("egress pane --allow example.com:443", "name_not_ours"),
+        ("egress adytum-test-c --allow example.com", "invalid"),
+        ("egress adytum-test-c --allow *.example.com:443", "invalid"),
+        ("egress adytum-test-c --allow 169.254.169.254:80", "egress_never"),
+        ("egress adytum-test-c --allow metadata.google.internal:80 --allow-model-api", "egress_never"),
+        ("egress adytum-test-c --allow api.anthropic.com:443", "egress_model_api"),
+    ] {
+        let r = rig.go(&format!("{line} --json")).await;
+        assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some(code)), "{line}");
+    }
+    assert!(!rig.ctx.home.exists(), "nothing was made for a refused list");
+    assert_eq!(rig.go("create adytum-test-p --sealed --containers --bubblewrap").await.code, 0);
+    assert_eq!(rig.go(&format!("create adytum-test-o --kind container --parent adytum-test-p --sealed --image {IMAGE}")).await.code, 0);
+    assert_eq!(rig.go("create adytum-test-b --kind bubblewrap --parent adytum-test-p --sealed").await.code, 0);
+    // A Lima cell reaches the internet by itself, sealed or not.
+    assert_eq!(rig.go("egress adytum-test-p --json").await.json()["error"]["code"], "egress_open_cell");
+    assert_eq!(rig.go("egress adytum-test-b --json").await.json()["error"]["code"], "unsupported");
+    assert!(!rig.ctx.home.join("egress").exists());
+}
+
+#[tokio::test]
 async fn a_process_cell_is_sealed_takes_no_size_and_says_what_it_isolates() {
     let rig = Rig::new("proc");
     let r = rig.go("create adytum-test-s --kind bubblewrap --json").await;
@@ -523,4 +547,181 @@ async fn exec_runs_as_root_only_when_asked_and_desktop_is_for_lima() {
     let r = rig.go(&format!("create adytum-test-c --kind container --image {IMAGE} --desktop --json")).await;
     assert_eq!(r.code, 2);
     assert_eq!(rig.go("exec --sealed adytum-test-a -- id").await.code, 2);
+}
+
+#[tokio::test]
+async fn a_command_past_its_limit_takes_its_cell_with_it() {
+    let rig = Rig::new("limit");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    let r = rig.go("exec --timeout 5 --json adytum-test-a -- id").await;
+    assert_eq!((r.code, r.json()["timed_out"].as_bool()), (0, Some(false)), "{}", r.out);
+    assert!(!rig.calls().contains(&"stop adytum-test-a".to_owned()), "a command that ends in time leaves the cell alone");
+
+    rig.driver.on_exec(|_| adytum::exec::Output { stdout: b"so far\n".to_vec(), timed_out: true, ..adytum::exec::Output::default() });
+    let r = rig.go("exec --timeout 5 adytum-test-a -- sleep 60").await;
+    assert_eq!((r.code, r.out.as_str()), (1, "so far\n"));
+    assert!(r.err.contains("past its limit of 5 s") && r.err.contains("adytum-test-a was stopped"), "{}", r.err);
+    assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(CellState::Stopped));
+}
+
+#[tokio::test]
+async fn a_cell_that_cannot_be_stopped_at_the_limit_is_an_error_that_says_what_may_still_run() {
+    let rig = Rig::new("limit-stop");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    rig.driver.on_exec(|_| adytum::exec::Output { timed_out: true, ..adytum::exec::Output::default() });
+    rig.driver.fail_next(adytum::testing::Op::Stop, adytum::testing::Leaves::Nothing);
+    let r = rig.go("exec --timeout 5 adytum-test-a -- sleep 60").await;
+    assert_eq!(r.code, 1);
+    assert!(r.err.contains("may still run"), "{}", r.err);
+}
+
+/// A stream that is lost, or a command that writes too much, ends this
+/// machine's side alone: the command may go on past its limit.
+#[tokio::test]
+async fn a_command_lost_sight_of_before_its_limit_takes_its_cell_with_it() {
+    struct Broken;
+    impl tokio::io::AsyncRead for Broken {
+        fn poll_read(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, _: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::other("lost")))
+        }
+    }
+    for limited in [true, false] {
+        let rig = Rig::new(if limited { "limit-lost" } else { "no-limit-lost" });
+        assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+        assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+        rig.driver.on_stream(|_| Ok(adytum::exec::Duplex::from_parts(Box::new(Broken), Box::new(tokio::io::sink()), Box::new(Endless { killed: true, deaf: false, _held: None }))));
+        rig.give_input(b"x");
+        let r = rig.go(if limited { "exec --timeout 60 --json adytum-test-a -- id" } else { "exec --json adytum-test-a -- id" }).await;
+        assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some("io")), "{}", r.out);
+        let left = if limited { CellState::Stopped } else { CellState::Running };
+        assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(left));
+    }
+}
+
+/// What never started has nothing to end.
+#[tokio::test]
+async fn a_command_refused_before_it_starts_leaves_its_cell_running() {
+    let rig = Rig::new("limit-refused");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    rig.driver.on_stream(|_| Err(adytum::Error::Unsupported { what: "a command with no program".to_owned() }));
+    rig.give_input(b"x");
+    assert_eq!(rig.go("exec --timeout 5 adytum-test-a -- id").await.code, 1);
+    assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(CellState::Running));
+}
+
+/// A command that ends only when it is killed, or not even then.
+struct Endless {
+    killed: bool,
+    deaf: bool,
+    _held: Option<tokio::io::DuplexStream>,
+}
+
+type Ended<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<adytum::exec::Output, adytum::Error>> + Send + 'a>>;
+
+impl adytum::exec::DuplexControl for Endless {
+    /// As `async_trait` writes it, which this crate does not depend on.
+    fn finish<'a>(self: Box<Self>) -> Ended<'a>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            if !self.killed || self.deaf {
+                std::future::pending::<()>().await;
+            }
+            Ok(adytum::exec::Output::default())
+        })
+    }
+
+    fn kill(&mut self) {
+        self.killed = true;
+    }
+}
+
+/// With input that is not a terminal the command runs on a stream, which
+/// has a clock of its own: one that writes nothing, one that closes its
+/// output and goes on, and one whose end is never seen even once killed.
+#[tokio::test]
+async fn a_command_on_a_stream_is_held_to_its_limit_from_its_start() {
+    for (dir, closes_output, deaf) in [("limit-silent", false, false), ("limit-closed", true, false), ("limit-deaf", false, true)] {
+        let rig = Rig::new(dir);
+        assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+        assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+        rig.driver.on_stream(move |_| {
+            let (ours, theirs) = tokio::io::duplex(64);
+            let (read, write) = tokio::io::split(ours);
+            // Held open, the far end is a command that writes nothing.
+            let held = if closes_output { None } else { Some(theirs) };
+            Ok(adytum::exec::Duplex::from_parts(Box::new(read), Box::new(write), Box::new(Endless { killed: false, deaf, _held: held })))
+        });
+        rig.give_input(b"x");
+        let started = std::time::Instant::now();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), rig.go("exec --timeout 1 adytum-test-a -- sleep 60")).await.expect("held to its limit");
+        assert_eq!(r.code, 1, "{}", r.err);
+        assert!(r.err.contains("past its limit of 1 s"), "{}", r.err);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(rig.driver.state(&"adytum-test-a".parse::<CellName>().unwrap()), Some(CellState::Stopped));
+    }
+}
+
+#[tokio::test]
+async fn a_detached_command_gets_its_limit_from_systemd() {
+    let rig = Rig::new("limit-detached");
+    assert_eq!(rig.go("create adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("start adytum-test-a").await.code, 0);
+    assert_eq!(rig.go("exec --detach --timeout 90 adytum-test-a -- sleep 900").await.code, 0);
+    let line = rig.calls().pop().unwrap();
+    assert!(line.contains("-p RuntimeMaxSec=90 -p TimeoutStopSec=5") && line.ends_with("-- sleep 900"), "{line}");
+}
+
+/// The answers of a sound bubblewrap cell in a Lima cell, its seccomp mode
+/// as given.
+fn verify_answers(seccomp: u8) -> impl FnMut(&adytum::testing::Exec) -> adytum::exec::Output + Send + 'static {
+    move |e| match (e.argv[0].as_str(), e.root) {
+        ("sh", true) => ok(&format!("env ADYTUM_VERIFY\n{}done 1\n", e.argv[5..].iter().map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat())),
+        ("sh", false) => {
+            let split = e.argv.iter().position(|a| a == "--").unwrap_or(e.argv.len());
+            let files = e.argv[split..].iter().skip(1).map(|p| format!("unseen {p}\n")).collect::<Vec<_>>().concat();
+            let nets = e.argv[5..split].chunks(4).map(|t| format!("net-{} closed no-connection\n", t[0])).collect::<Vec<_>>().concat();
+            ok(&format!(
+                "sysname Linux\nrelease 6.8.0\nCapPrm 0000000000000000\nCapEff 0000000000000000\nNoNewPrivs 1\nSeccomp {seccomp}\nnetns net:[2]\ninterface lo\nenv ADYTUM_VERIFY\n{nets}{files}done 1\n"
+            ))
+        }
+        ("readlink", _) => ok("net:[1]\n"),
+        ("cat", _) => ok("6.8.0\n"),
+        _ => ok(""),
+    }
+}
+
+#[tokio::test]
+async fn verify_exits_0_only_when_every_check_that_applies_passed() {
+    let rig = Rig::new("verify");
+    assert_eq!(rig.go("create adytum-test-vm --sealed --bubblewrap").await.code, 0);
+    assert_eq!(rig.go("create adytum-test-b --kind bubblewrap --parent adytum-test-vm").await.code, 0);
+    let r = rig.go("verify adytum-test-b --json").await;
+    assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some("cell_not_running")));
+    let r = rig.go("verify adytum-test-none --json").await;
+    assert_eq!((r.code, r.json()["error"]["code"].as_str()), (1, Some("not_recorded")));
+    assert_eq!(rig.go("start adytum-test-b").await.code, 0);
+
+    rig.driver.on_exec(verify_answers(2));
+    let r = rig.go("verify adytum-test-b --json").await;
+    assert_eq!((r.code, r.json()["ok"].as_bool()), (0, Some(true)), "{}", r.out);
+    let checks = r.json()["checks"].as_array().unwrap().clone();
+    assert_eq!(checks.len(), 13);
+    assert_eq!((checks[0]["code"].as_str(), checks[0]["verdict"].as_str(), checks[0]["checked"].as_bool()), (Some("guest_kernel"), Some("not_applicable"), Some(true)));
+
+    rig.driver.on_exec(verify_answers(0));
+    let r = rig.go("verify adytum-test-b").await;
+    assert_eq!(r.code, 1);
+    assert!(r.out.contains("✕ fail seccomp: No seccomp filter is on") && r.out.trim_end().ends_with("1 failed, 3 not applicable"), "{}", r.out);
+
+    rig.driver.on_exec(|_| failed(127, "no sh"));
+    let r = rig.go("verify adytum-test-b --json").await;
+    assert_eq!((r.code, r.json()["ok"].as_bool()), (1, Some(false)));
+    assert!(r.json()["checks"].as_array().unwrap().iter().all(|c| c["verdict"] != "pass"), "{}", r.out);
+    assert_eq!(rig.go("verify adytum-test-b extra").await.code, 2);
+    assert_eq!(rig.go("verify pane").await.code, 1);
 }

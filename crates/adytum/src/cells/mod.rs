@@ -10,6 +10,7 @@ use std::sync::Arc;
 use ledger::{Ledger, OpKind, OpenOp, Outcome};
 
 use crate::model::tree::{ancestors, descendants, find};
+use crate::verify::Verification;
 use crate::{Cell, CellId, CellName, CellSpec, CellState, Driver, Drivers, Error, Host, KindName, Refusal, RefusalCode};
 
 /// Opening a ledger makes one, so a missing file is `None`, not zero.
@@ -64,17 +65,19 @@ pub struct Unlisted {
 pub struct Cells {
     ledger: Ledger,
     drivers: Arc<dyn Drivers>,
+    /// Where `verify` makes the files a cell must not see.
+    home: PathBuf,
 }
 
 impl Cells {
     /// Opens `<home>/adytum.sqlite`, making it if there is none.
     pub fn open(home: &Path, drivers: Arc<dyn Drivers>) -> Result<Cells, Error> {
-        Ok(Cells { ledger: Ledger::open(home)?, drivers })
+        Ok(Cells { ledger: Ledger::open(home)?, drivers, home: home.to_path_buf() })
     }
 
     #[cfg(test)]
     fn memory(drivers: Arc<dyn Drivers>) -> Result<Cells, Error> {
-        Ok(Cells { ledger: Ledger::memory()?, drivers })
+        Ok(Cells { ledger: Ledger::memory()?, drivers, home: std::env::temp_dir() })
     }
 
     pub fn list(&self) -> Result<Vec<Cell>, Error> {
@@ -281,6 +284,40 @@ impl Cells {
             }
         }
         self.remove_one(name).await
+    }
+
+    /// Tests the wall of the running cell `name`, from inside and from its
+    /// host, and says for each of [`CheckCode`](crate::verify::CheckCode)
+    /// whether it holds. It starts nothing: a cell that is not running is
+    /// refused, since none of this could be seen. An empty file is made on
+    /// this machine, and in the cell it runs in, and removed again.
+    pub async fn verify(&self, name: &CellName) -> Result<Verification, Error> {
+        self.refresh(name).await?;
+        let cells = self.list()?;
+        let cell = find(&cells, name).ok_or_else(|| Error::NotRecorded(name.clone()))?;
+        if let Some(down) = ancestors(&cells, name).into_iter().rev().chain([cell]).find(|c| c.state != CellState::Running) {
+            let down = &down.spec.name;
+            return Err(Refusal::new(
+                RefusalCode::CellNotRunning,
+                format!("{down} is not running, so nothing about {name} can be checked."),
+                format!("Start it with `adytum start {name}`, then verify it."),
+            )
+            .into());
+        }
+        // The ledger's word is not enough: a host that did not answer, a cell
+        // that is gone and one of the same name that is another's all read as
+        // running there.
+        for c in ancestors(&cells, name).into_iter().rev().chain([cell]) {
+            let listed = self.drivers.driver(c.spec.kind.name(), self.host(&cells, c.spec.parent.as_ref())?)?.list().await?;
+            if !listed.iter().any(|l| l.name == c.spec.name && l.id.is_none_or(|i| i == c.id)) {
+                return Err(Error::NotFound { name: c.spec.name.to_string() });
+            }
+        }
+        let host = self.host(&cells, cell.spec.parent.as_ref())?;
+        let driver = self.drivers.driver(cell.spec.kind.name(), host.clone())?;
+        let mut folders = vec![self.home.clone(), std::env::temp_dir()];
+        folders.dedup();
+        crate::verify::verify(cell, &*driver, &host, &folders).await
     }
 
     /// `name` and the cells it runs in, outermost first, each started unless

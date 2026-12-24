@@ -1,7 +1,8 @@
 //! OpenShell sandboxes as cells, run natively or through `wsl.exe`. The
-//! argument lists follow OpenShell 0.1.4's help text. What OpenShell does
-//! not do (stop, copy out, clone, ports, mounts, networks) is refused as
-//! unsupported.
+//! argument lists follow OpenShell 0.1.14's help text. What this driver
+//! does not do (stop, copy out, clone, ports, mounts, networks) is refused
+//! as unsupported, though OpenShell itself can stop a sandbox and download
+//! from one.
 
 mod argv;
 mod listing;

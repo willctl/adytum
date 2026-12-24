@@ -183,6 +183,17 @@ async fn root_runs_as_root_only_when_the_options_ask() {
     assert_eq!(fake.argv(), [shell(&["sudo", "-n", "--", "apt-get", "update"]), shell(&["sudo", "-n", "--", "env", "K=v", "id"]), as_cell(&["id"])]);
 }
 
+/// Killing `limactl shell` leaves its command running in the guest.
+#[tokio::test]
+async fn a_deadline_is_kept_in_the_guest_too_by_root_so_the_cells_user_cannot_lift_it() {
+    let (lima, fake, _home) = lima(FakeRunner::new(|_| ok("")));
+    let opts = |root| ExecOpts { root, deadline: Some(std::time::Duration::from_millis(1500)), ..ExecOpts::default() };
+    lima.exec(&name(), &argv(&["sleep", "60"]), opts(false)).await.unwrap();
+    lima.exec(&name(), &argv(&["sleep", "60"]), opts(true)).await.unwrap();
+    let kept = ["sudo", "-n", "--", "timeout", "--signal=KILL", "2"];
+    assert_eq!(fake.argv(), [shell(&[&kept[..], &["sudo", "-n", "-u", "cell", "-H", "--", "sleep", "60"]].concat()), shell(&[&kept[..], &["sleep", "60"]].concat())]);
+}
+
 #[tokio::test]
 async fn variables_go_through_env_and_a_bad_command_never_reaches_limactl() {
     let (lima, fake, _home) = lima(FakeRunner::new(|_| ok("")));

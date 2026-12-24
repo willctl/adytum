@@ -8,7 +8,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use adytum::firecracker::{config, free_net, parse_records, parse_units, veth_addresses, Firecracker, Record, BASE_ROOTFS, CELLS, NAMESPACE_RULES, RELAY, VMM_ID};
+use adytum::firecracker::{
+    config, free_net, parse_bounds, parse_monitor, parse_records, parse_units, veth_addresses, Firecracker, Record, BASE_ROOTFS, CELLS, NAMESPACE_RULES, RELAY, VMM_ID,
+};
 use adytum::testing::{failed, ok, Call, FakeRunner};
 use adytum::{CellId, CellName, CellSpec, Driver, Error, ExecOpts, GuestUser, Kind, Mount, Port, Resources};
 
@@ -48,6 +50,7 @@ fn lima(records: &'static str, running: u32) -> (Arc<FakeRunner>, Arc<AtomicU32>
         let args: Vec<&str> = call.argv.iter().map(String::as_str).collect();
         match args.as_slice() {
             ["find", ..] => ok(records),
+            ["cat", "--", _] => ok(&config(&spec(true))),
             ["systemctl", "is-active", ..] => {
                 if counter.load(Ordering::SeqCst) > 0 {
                     counter.fetch_sub(1, Ordering::SeqCst);
@@ -157,12 +160,17 @@ async fn an_open_cell_starts_in_a_namespace_of_its_own_behind_rules_outside_the_
     for needle in [
         ["--unit", "adytum-firecracker-adytum-test-f.service"].as_slice(),
         &["-p", "Type=forking"],
+        &["-p", "NoNewPrivileges=yes", "-p", "MemoryMax=1280M", "-p", "MemorySwapMax=0", "-p", "TasksMax=128", "-p", "CPUQuota=300%"],
         &["--uid", "64000", "--gid", "64000"],
         &["--netns", "/var/run/netns/adytum-test-f", "--new-pid-ns"],
         &["--", "--config-file", "/config.json", "--no-api"],
     ] {
         assert!(jailer.windows(needle.len()).any(|w| w == needle), "{needle:?} in {jailer:?}");
     }
+    assert!(
+        !jailer.iter().any(|a| a.contains("no-seccomp") || a.contains("seccomp-filter") || a.contains("api-sock") || a.contains("cgroup")),
+        "Firecracker's own filter, no API, the unit's cgroup: {jailer:?}"
+    );
     assert!(position(&argv, &["ln", "--"]) < launch, "the disk is linked into the jail before the start");
     let probe = &argv[launch + 1];
     assert_eq!(probe[..4], strs(&["python3", "-I", "-c", RELAY]), "the agent is asked before the start returns");
@@ -183,6 +191,7 @@ async fn a_start_whose_agent_never_answers_stops_the_vm_and_says_why() {
     let runner = Arc::new(FakeRunner::new(|call: &Call| match call.argv[0].as_str() {
         "find" => ok(leaked(ours(ID))),
         "systemctl" if call.argv[1] == "is-active" => failed(3, ""),
+        "cat" => ok(&config(&spec(true))),
         "journalctl" => ok("Error: KVM is not there"),
         "python3" => failed(255, "adytum: the cell's agent cannot be reached"),
         _ => ok(""),
@@ -299,4 +308,76 @@ fn the_namespace_drops_what_the_guest_sends_to_private_ranges_and_to_the_namespa
         assert!(NAMESPACE_RULES.contains(range), "{range}");
     }
     assert!(NAMESPACE_RULES.contains("policy drop") && NAMESPACE_RULES.contains("iifname \"tap0\" drop") && NAMESPACE_RULES.contains("meta nfproto ipv6 drop"));
+}
+
+#[test]
+fn a_cells_sizes_are_read_from_its_configuration_or_not_at_all() {
+    let read = parse_bounds(&config(&spec(false))).unwrap();
+    assert_eq!((read.cpus, read.memory_mib), (2, 1024));
+    for bad in [
+        "",
+        "{}",
+        "not json",
+        r#"{"machine-config":{"vcpu_count":2}}"#,
+        r#"{"machine-config":{"vcpu_count":0,"mem_size_mib":1024}}"#,
+        r#"{"machine-config":{"vcpu_count":2,"mem_size_mib":"1024"}}"#,
+        r#"{"machine-config":{"vcpu_count":300,"mem_size_mib":1024}}"#,
+    ] {
+        assert_eq!(parse_bounds(bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_cell_whose_limits_cannot_be_read_is_not_started() {
+    for config in ["", "{}"] {
+        let runner = Arc::new(FakeRunner::new(move |call: &Call| match call.argv[0].as_str() {
+            "find" => ok(&ours(ID)),
+            "cat" => ok(config),
+            "systemctl" => failed(3, ""),
+            _ => ok(""),
+        }));
+        assert!(matches!(Firecracker::new(runner.clone()).start(&name()).await, Err(Error::Unsupported { .. })), "{config:?}");
+        assert!(!runner.argv().iter().any(|a| a[0] == "systemd-run" || a[0] == "ip"), "{:#?}", runner.argv());
+    }
+}
+
+/// Firecracker shares guest memory only through a snapshot it is started
+/// from, and lets a person in only through a console or its API.
+#[test]
+fn a_guest_has_no_console_no_snapshot_and_nothing_of_its_hosts_but_a_disk_a_card_and_a_socket() {
+    for sealed in [true, false] {
+        let config: serde_json::Value = serde_json::from_str(&config(&spec(sealed))).unwrap();
+        let mut keys: Vec<&str> = config.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let card: &[&str] = if sealed { &[] } else { &["network-interfaces"] };
+        assert_eq!(keys, [&["boot-source", "drives", "machine-config"], card, &["vsock"]].concat());
+        let boot = config["boot-source"]["boot_args"].as_str().unwrap();
+        assert!(boot.contains("8250.nr_uarts=0") && !boot.contains("console="), "{boot}");
+    }
+}
+
+#[tokio::test]
+async fn a_cells_monitor_is_read_from_its_units_process() {
+    const STATUS: &str = "Name:\tfirecracker\nUid:\t64000\t64000\t64000\t64000\nNoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\n";
+    let answers = |pid: &'static str| {
+        Arc::new(FakeRunner::new(move |call: &Call| match (call.argv[0].as_str(), call.argv.last().unwrap().as_str()) {
+            ("systemctl", _) => ok(pid),
+            ("cat", "/proc/412/status") => ok(STATUS),
+            ("cat", _) => ok("0::/system.slice/adytum-firecracker-adytum-test-f.service\n"),
+            ("readlink", _) => ok("mnt:[5]\nnet:[6]\nmnt:[1]\nnet:[2]\n"),
+            ("ls", "/proc/412/root/") => ok("config.json\ndev\nvmlinux\n"),
+            _ => failed(1, "not asked for"),
+        }))
+    };
+    let seen = Firecracker::new(answers("412\n")).outside(&name()).await.unwrap().monitor.unwrap();
+    assert_eq!((seen.uid, seen.seccomp, seen.no_new_privs), (Some(VMM_ID), Some(2), Some(1)));
+    assert_eq!((seen.own_mounts, seen.own_network, seen.own_cgroup), (Some(true), Some(true), Some(true)));
+    assert_eq!(seen.root, strs(&["config.json", "dev", "vmlinux"]));
+    // systemd says 0 for a unit with no process.
+    assert!(Firecracker::new(answers("0\n")).outside(&name()).await.is_err());
+
+    let shared = parse_monitor(&name(), STATUS, "0::/user.slice/x.scope\n", "mnt:[1]\nnet:[2]\nmnt:[1]\nnet:[2]\n", "etc\n");
+    assert_eq!((shared.own_mounts, shared.own_network, shared.own_cgroup), (Some(false), Some(false), Some(false)));
+    let unread = parse_monitor(&name(), "", "", "", "");
+    assert_eq!((unread.uid, unread.seccomp, unread.own_mounts, unread.own_network, unread.own_cgroup), (None, None, None, None, None));
 }

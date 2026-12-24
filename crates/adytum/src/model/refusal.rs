@@ -23,16 +23,29 @@ pub enum RefusalCode {
     TooDeep,
     CloneHost,
     ChildTooBig,
+    /// A size of 0, which docker reads as no limit at all.
+    NoLimit,
+    /// More than the cell's backend can give one cell.
+    CellTooBig,
     RuncSealed,
     OpenContainerHere,
     CloneSourceMissing,
     CloneHasCells,
+    /// Only a running cell can be verified, and verifying starts nothing.
+    CellNotRunning,
     /// A bubblewrap cell has no network to fence, so it is always sealed.
     ProcessCellOpen,
     /// A person is viewing the screen an agent tried to drive.
     ScreenInUse,
     /// No Firefox with the Adytum hand is running in the desktop cell.
     NoBrowser,
+    /// An allowlist names an address no cell may reach, such as a cloud's
+    /// metadata service or this machine.
+    EgressNever,
+    /// An allowlist names a model provider's API and the caller did not say so.
+    EgressModelApi,
+    /// An allowlist for a cell that has a network of its own.
+    EgressOpenCell,
 }
 
 impl RefusalCode {
@@ -55,13 +68,19 @@ impl RefusalCode {
             Self::TooDeep => "too_deep",
             Self::CloneHost => "clone_host",
             Self::ChildTooBig => "child_too_big",
+            Self::NoLimit => "no_limit",
+            Self::CellTooBig => "cell_too_big",
             Self::RuncSealed => "runc_sealed",
             Self::OpenContainerHere => "open_container_here",
             Self::CloneSourceMissing => "clone_source_missing",
             Self::CloneHasCells => "clone_has_cells",
+            Self::CellNotRunning => "cell_not_running",
             Self::ProcessCellOpen => "process_cell_open",
             Self::ScreenInUse => "screen_in_use",
             Self::NoBrowser => "no_browser",
+            Self::EgressNever => "egress_never",
+            Self::EgressModelApi => "egress_model_api",
+            Self::EgressOpenCell => "egress_open_cell",
         }
     }
 }
@@ -113,13 +132,19 @@ mod tests {
             (RefusalCode::TooDeep, "too_deep"),
             (RefusalCode::CloneHost, "clone_host"),
             (RefusalCode::ChildTooBig, "child_too_big"),
+            (RefusalCode::NoLimit, "no_limit"),
+            (RefusalCode::CellTooBig, "cell_too_big"),
             (RefusalCode::RuncSealed, "runc_sealed"),
             (RefusalCode::OpenContainerHere, "open_container_here"),
             (RefusalCode::CloneSourceMissing, "clone_source_missing"),
             (RefusalCode::CloneHasCells, "clone_has_cells"),
+            (RefusalCode::CellNotRunning, "cell_not_running"),
             (RefusalCode::ProcessCellOpen, "process_cell_open"),
             (RefusalCode::ScreenInUse, "screen_in_use"),
             (RefusalCode::NoBrowser, "no_browser"),
+            (RefusalCode::EgressNever, "egress_never"),
+            (RefusalCode::EgressModelApi, "egress_model_api"),
+            (RefusalCode::EgressOpenCell, "egress_open_cell"),
         ];
         for (code, text) in pairs {
             assert_eq!(code.as_str(), text);

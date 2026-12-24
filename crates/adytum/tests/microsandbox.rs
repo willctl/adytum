@@ -86,11 +86,13 @@ async fn a_sealed_cell_is_made_labelled_with_no_network_as_uid_1000_then_stopped
 }
 
 #[tokio::test]
-async fn an_open_cell_keeps_microsandboxs_default_policy() {
+async fn an_open_cell_gets_the_public_internet_less_the_metadata_microsandbox_counts_as_public() {
     let runner = msb("Stopped");
     driver(&runner).create(&spec(false), &ID).await.unwrap();
     let create = &runner.calls()[0].argv;
-    assert!(!create.iter().any(|a| a.starts_with("--net") || a == "--no-net"), "no flag widens or narrows the default: {create:?}");
+    let net: Vec<&String> = create.iter().skip_while(|a| *a != "--net").take(4).collect();
+    assert_eq!(net, ["--net", "public", "--net-rule", "deny@168.63.129.16,deny@192.0.0.0/24"]);
+    assert_eq!(create.iter().filter(|a| a.starts_with("--net") || *a == "--no-net").count(), 2, "nothing widens it: {create:?}");
     assert!(!runner.argv().iter().any(|a| a[1] == "stop"), "a stopped one needs no stop");
 }
 

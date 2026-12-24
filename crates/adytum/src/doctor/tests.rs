@@ -18,6 +18,7 @@ fn fine() -> Machine {
         msb: None,
         kvm: false,
         wsl: None,
+        hardening: None,
     }
 }
 
@@ -236,4 +237,25 @@ async fn this_machine_answers() {
     let all = checks(&gather().await);
     assert!(all.iter().any(|f| f.id == "limactl"));
     assert_ne!(render_human(&all).len(), 0);
+}
+
+#[test]
+fn a_linux_hosts_settings_are_judged_and_no_other_systems() {
+    use crate::doctor::hardening::{Hardening, KvmNode};
+    let ids = |m: &Machine| checks(m).into_iter().map(|f| f.id).filter(|id| id.starts_with("host-")).collect::<Vec<_>>();
+    assert!(ids(&fine()).is_empty(), "a Mac");
+    let host = Hardening {
+        vulnerabilities: Some(vec![("mds".to_owned(), "Vulnerable".to_owned())]),
+        swaps: Some(vec!["/swap.img".to_owned()]),
+        kvm: Some(KvmNode { uid: 0, mode: 0o666 }),
+        nested: Some(true),
+    };
+    let open = Machine { kvm: true, hardening: Some(host), ..linux() };
+    assert_eq!(ids(&open), ["host-cpu", "host-swap", "host-kvm", "host-nested"]);
+    for id in ["host-cpu", "host-swap", "host-kvm"] {
+        assert!(is_warn(&get(&open, id)), "{id}");
+    }
+    assert!(!has_failure(&checks(&open)), "a weaker host is a warning: cells still run on it");
+    let plain = Machine { hardening: Some(Hardening { swaps: Some(vec![]), ..Hardening::default() }), ..linux() };
+    assert_eq!(ids(&plain), ["host-cpu", "host-swap"], "no KVM, nothing to say of it");
 }

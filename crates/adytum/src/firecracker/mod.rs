@@ -35,6 +35,7 @@ use async_trait::async_trait;
 use crate::copy::{self, Channel};
 use crate::exec::{Command, Duplex, Output, Runner, SystemRunner};
 use crate::process::{failure, tool};
+use crate::verify::{Monitor, Outside};
 use crate::{check_command, check_guest_path, CellId, CellName, CellSpec, CellState, Driver, Error, ExecOpts, GuestUser, Kind, Listed};
 
 /// The Firecracker version the driver speaks and the live tests pass on.
@@ -72,6 +73,10 @@ const GUEST_ADDRESS: &str = "172.16.0.2";
 const GUEST_MAC: &str = "06:00:AC:10:00:02";
 /// The veth in the cell's namespace; its peer is `adyfc<n>`.
 const VETH: &str = "fc0";
+/// What Firecracker itself may use beside its guest's memory.
+const VMM_MEMORY_MIB: u32 = 256;
+/// More than a thread for each of 32 vCPUs and Firecracker's own few.
+const VMM_TASKS: u32 = 128;
 /// How many open cells one Lima cell can hold: a /30 each in 10.209/16.
 const NETS: u16 = 16384;
 
@@ -85,7 +90,7 @@ const POLL: Duration = Duration::from_millis(500);
 
 /// The rules of an open cell's namespace. Traffic from the guest that is not
 /// a reply goes out only through the veth, and never to a private,
-/// carrier, link-local, loopback, multicast or reserved address; nothing
+/// carrier, link-local, metadata, loopback, multicast or reserved address; nothing
 /// from the guest reaches the namespace itself; and no IPv6 passes.
 pub const NAMESPACE_RULES: &str = r#"table inet adytum
 delete table inet adytum
@@ -98,7 +103,7 @@ table inet adytum {
     type filter hook forward priority 0; policy drop;
     meta nfproto ipv6 drop
     ct state established,related accept
-    iifname "tap0" oifname "fc0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop
+    iifname "tap0" oifname "fc0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 168.63.129.16, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop
     iifname "tap0" oifname "fc0" accept
   }
   chain postrouting {
@@ -145,6 +150,22 @@ pub fn parse_records(text: &str) -> Vec<Record> {
     out
 }
 
+/// What a started cell's unit may use, read from its configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    pub cpus: u8,
+    pub memory_mib: u32,
+}
+
+/// The sizes in a cell's `config.json`, or `None` when either is missing, 0
+/// or not a number: such a cell is not started, rather than started with no
+/// limit.
+pub fn parse_bounds(config: &str) -> Option<Bounds> {
+    let config: serde_json::Value = serde_json::from_str(config).ok()?;
+    let size = |key: &str| config.get("machine-config")?.get(key)?.as_u64().filter(|n| *n > 0);
+    Some(Bounds { cpus: size("vcpu_count")?.try_into().ok()?, memory_mib: size("mem_size_mib")?.try_into().ok()? })
+}
+
 /// The cells whose units run, from `systemctl list-units --plain
 /// --no-legend`.
 pub fn parse_units(text: &str) -> BTreeSet<CellName> {
@@ -180,6 +201,23 @@ pub fn config(spec: &CellSpec) -> String {
         value["network-interfaces"] = serde_json::json!([{ "iface_id": "eth0", "guest_mac": GUEST_MAC, "host_dev_name": TAP }]);
     }
     format!("{value:#}\n")
+}
+
+/// `/proc/<pid>/status` and `cgroup` of a cell's Firecracker, its mount and
+/// network namespaces followed by the Lima cell's, and its root folder's names.
+pub fn parse_monitor(name: &CellName, status: &str, cgroup: &str, spaces: &str, root: &str) -> Monitor {
+    let field = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u32>().ok());
+    let spaces: Vec<&str> = spaces.lines().map(str::trim).collect();
+    let differ = |its: usize, theirs: usize| (spaces.len() == 4).then(|| spaces[its] != spaces[theirs]);
+    Monitor {
+        uid: field("Uid"),
+        seccomp: field("Seccomp"),
+        no_new_privs: field("NoNewPrivs"),
+        root: root.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect(),
+        own_mounts: differ(0, 2),
+        own_network: differ(1, 3),
+        own_cgroup: (!cgroup.trim().is_empty()).then(|| cgroup.lines().any(|l| l.split('/').any(|part| part == unit(name)))),
+    }
 }
 
 fn unit(name: &CellName) -> String {
@@ -363,16 +401,44 @@ impl Firecracker {
     /// The jailer in a transient unit: it chroots, makes a PID namespace,
     /// joins the cell's network namespace, drops to [`VMM_ID`] and starts
     /// Firecracker, whose PID it writes for systemd.
-    fn launch(name: &CellName) -> Command {
+    ///
+    /// The unit holds the whole monitor to the cell's size: the guest's
+    /// memory and some for Firecracker, no swap, and one CPU more than the
+    /// guest has. The jailer makes no cgroup of its own unless it is asked
+    /// to, so Firecracker stays in the unit's. Its built-in seccomp filter
+    /// is on, since nothing here turns it off.
+    fn launch(name: &CellName, bounds: Bounds) -> Command {
         let jail = jail(name);
+        let limits = [
+            "NoNewPrivileges=yes".to_owned(),
+            format!("MemoryMax={}M", bounds.memory_mib.saturating_add(VMM_MEMORY_MIB)),
+            "MemorySwapMax=0".to_owned(),
+            format!("TasksMax={VMM_TASKS}"),
+            format!("CPUQuota={}%", (u32::from(bounds.cpus) + 1) * 100),
+        ];
         tool("systemd-run")
             .args(["--quiet", "--collect", "--unit"])
             .arg(unit(name))
             .args(["-p", "Type=forking", "-p"])
             .arg(format!("PIDFile={jail}/firecracker.pid"))
+            .args(limits.iter().flat_map(|limit| ["-p", limit.as_str()]))
             .args(["-p", "StandardOutput=null", "--", &format!("{LIB}/jailer"), "--id", name.as_str(), "--exec-file", &format!("{LIB}/firecracker")])
             .args(["--uid", &VMM_ID.to_string(), "--gid", &VMM_ID.to_string(), "--chroot-base-dir", JAILS, "--netns", &format!("/var/run/netns/{name}"), "--new-pid-ns"])
             .args(["--", "--config-file", "/config.json", "--no-api"])
+    }
+
+    /// The Firecracker process of a running cell, whose PID systemd holds, as
+    /// the Lima cell's root sees it.
+    async fn monitor(&self, name: &CellName) -> Result<Monitor, Error> {
+        let shown = self.run_ok(tool("systemctl").args(["show", "--property=MainPID", "--value"]).arg(unit(name)), "systemctl show").await?;
+        let pid = shown.stdout_lossy().trim().parse::<u32>().ok().filter(|p| *p > 1);
+        let pid = pid.ok_or_else(|| Error::Tool { what: "systemctl show".to_owned(), status: shown.status, stderr: "it named no process for the cell".to_owned() })?;
+        let read = |cmd: Command| async move { Ok::<String, Error>(self.run_ok(cmd, "read Firecracker's process").await?.stdout_lossy()) };
+        let status = read(tool("cat").arg(format!("/proc/{pid}/status"))).await?;
+        let cgroup = read(tool("cat").arg(format!("/proc/{pid}/cgroup"))).await?;
+        let spaces = read(tool("readlink").args([format!("/proc/{pid}/ns/mnt"), format!("/proc/{pid}/ns/net"), "/proc/1/ns/mnt".to_owned(), "/proc/1/ns/net".to_owned()])).await?;
+        let root = read(tool("ls").arg("-A").arg(format!("/proc/{pid}/root/"))).await?;
+        Ok(parse_monitor(name, &status, &cgroup, &spaces, &root))
     }
 
     /// Until the agent answers, or the unit ends, or the wait runs out.
@@ -437,11 +503,14 @@ impl Driver for Firecracker {
         if self.is_running(name).await? {
             return Ok(());
         }
+        let config = self.run_ok(tool("cat").arg("--").arg(format!("{}/config.json", dir(name))), "read a cell's sizes").await?;
+        let bounds = parse_bounds(&config.stdout_lossy())
+            .ok_or_else(|| Error::Unsupported { what: format!("starting {name}: its configuration does not say its CPUs and memory, so they could not be limited") })?;
         self.teardown(name).await?;
         let made = async {
             self.network_up(name, record.net).await?;
             self.make_jail(name).await?;
-            self.run_ok(Firecracker::launch(name), "the jailer").await.map(drop)
+            self.run_ok(Firecracker::launch(name, bounds), "the jailer").await.map(drop)
         };
         let failed = match made.await {
             Ok(()) => match self.wait_for_agent(name).await {
@@ -520,6 +589,10 @@ impl Driver for Firecracker {
         }
         self.kill(name).await?;
         self.run_ok(tool("rm").args(["-rf", "--", &dir(name)]), "rm").await.map(drop)
+    }
+
+    async fn outside(&self, name: &CellName) -> Result<Outside, Error> {
+        Ok(Outside { monitor: Some(self.monitor(name).await?), ..Outside::default() })
     }
 
     async fn list(&self) -> Result<Vec<Listed>, Error> {

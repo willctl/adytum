@@ -6,7 +6,7 @@
 //! mismatched runtime) and gives it a home of Adytum's (`MSB_HOME`), so its
 //! listing never shows another tool's sandboxes. Every sandbox carries the
 //! label `adytum=1`, its wall and its ledger id. A sealed cell has no
-//! network (`--no-net`); an open one keeps microsandbox's default policy:
+//! network (`--no-net`); an open one gets microsandbox's `public` profile:
 //! the public internet only, with this machine, its loopback, the private
 //! ranges, link-local and metadata addresses denied by microsandbox's own
 //! network stack on this machine, outside the guest, so root in the cell
@@ -35,6 +35,11 @@ pub const WALL_LABEL: &str = "adytum.wall";
 pub const LIBKRUNFW_VERSION: &str = "5.6.1";
 /// Where a Lima cell made with `microsandbox` on keeps its sandboxes.
 pub const IN_CELL_HOME: &str = "/var/lib/adytum/microsandbox";
+
+/// `--net public` is microsandbox's default, which counts two places clouds
+/// serve metadata as the public internet; the first rule that matches wins,
+/// and these come before the profile's.
+const OPEN_RULES: &str = "deny@168.63.129.16,deny@192.0.0.0/24";
 
 const CREATE_DEADLINE: Duration = Duration::from_secs(30 * 60);
 const COPY_DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -202,9 +207,7 @@ impl Driver for Microsandbox {
             .arg(spec.resources.cpus.to_string())
             .arg("--memory")
             .arg(format!("{}M", spec.resources.memory_mib));
-        if spec.sealed {
-            cmd = cmd.arg("--no-net");
-        }
+        cmd = if spec.sealed { cmd.arg("--no-net") } else { cmd.args(["--net", "public", "--net-rule", OPEN_RULES]) };
         let out = self.runner.run(&cmd.arg(options.image.as_str()).deadline(CREATE_DEADLINE)).await?;
         if !out.success() {
             return Err(failure("msb create", &out));

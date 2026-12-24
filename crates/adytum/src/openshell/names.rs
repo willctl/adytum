@@ -4,7 +4,7 @@ fn plain(c: u8) -> bool {
     c.is_ascii_alphanumeric() || b"_.-".contains(&c)
 }
 
-/// The longest name OpenShell 0.1.4 accepts for a new sandbox.
+/// The longest name OpenShell 0.1.14 accepts for a new sandbox.
 pub(crate) const MAX_NEW_NAME: usize = 19;
 
 /// A sandbox's name: letters, digits, `.`, `-` and `_`, starting with a
@@ -25,7 +25,7 @@ impl SandboxName {
     pub fn for_create(text: &str) -> Result<SandboxName, Error> {
         let name = SandboxName::new(text)?;
         if text.len() > MAX_NEW_NAME {
-            return Err(Error::Invalid { what: "name for a new sandbox", rule: "at most 19 characters, the most OpenShell 0.1.4 takes" });
+            return Err(Error::Invalid { what: "name for a new sandbox", rule: "at most 19 characters, the most OpenShell 0.1.14 takes" });
         }
         Ok(name)
     }

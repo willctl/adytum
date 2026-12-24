@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::exec::{Duplex, Output};
+use crate::verify::Outside;
 use crate::{CellId, CellName, CellSpec, CellState, Error, GuestUser};
 use async_trait::async_trait;
 
@@ -64,6 +65,11 @@ pub struct ExecOpts {
     /// Values reach the guest as arguments of `env`, so keep secrets out.
     pub env: Vec<(String, String)>,
     pub stdin: Option<Vec<u8>>,
+    /// How long the caller waits: then this machine's end of the command is
+    /// killed. A Lima or WSL cell also ends the command inside, and a
+    /// bubblewrap or Firecracker command ends with its caller; a container
+    /// or a microsandbox cell may run on with it. Only stopping the cell
+    /// ends all a command started, which `adytum exec --timeout` does.
     pub deadline: Option<Duration>,
     /// Root instead of the cell's unprivileged user, for provisioning only.
     pub root: bool,
@@ -120,6 +126,14 @@ pub trait Driver: Send + Sync {
 
     /// Only cells named `adytum-*`.
     async fn list(&self) -> Result<Vec<Listed>, Error>;
+
+    /// What the cell's host says of the running cell `name`, for
+    /// [`Cells::verify`](crate::Cells::verify). A driver with nothing to say
+    /// leaves every field out.
+    async fn outside(&self, name: &CellName) -> Result<Outside, Error> {
+        let _ = name;
+        Ok(Outside::default())
+    }
 
     /// Makes `to` as a stopped copy of the stopped cell `from`, with the
     /// settings `to` lists.
