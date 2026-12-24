@@ -439,6 +439,8 @@ mod tests {
         assert!(reply["result"]["content"][0]["text"].as_str().is_some_and(|t| t.contains("is not running")), "{reply}");
         let listed = server.answer(&json!({ "id": 2, "method": "tools/list" })).await.ok_or("no reply")?;
         assert!(listed["result"]["tools"].as_array().is_some_and(|all| all.iter().any(|t| t["name"] == "verify")));
+        // Windows deletes no folder with a file open in it: the ledger is the server's.
+        drop(server);
         std::fs::remove_dir_all(&home)?;
         Ok(())
     }
