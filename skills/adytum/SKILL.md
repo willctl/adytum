@@ -24,7 +24,7 @@ The owner's own guide is `docs/operating.md` in the Adytum repository; this is t
 - Set up or update: `CELL=<cell> WALL=<wall> sh docs/recipes/firefox.sh`. Firefox runs as a normal browser, with no remote control port, and the Adytum hand (an extension) force-installed. Never start Firefox with Marionette or a remote debugging port.
 - `browser_snapshot` first: each element gets a ref such as `e12`. Then `browser_click`, `browser_hover`, `browser_type` (at the screen, as a person), `browser_fill`, `browser_select`, `browser_eval` (extension world by default, `world: page` for the page's own), `browser_open`, `browser_screenshot`, `browser_wait`. New snapshot after the page changes.
 - Without MCP: `adytum browser <cell> <action> '{json}'`, or the JSON on stdin.
-- `no_browser`: Firefox with the hand is not running; run the recipe again.
+- `no_browser`: Firefox with the hand is not running; it starts with the cell, so wait a few seconds, then run the recipe again.
 
 ## Driving the screen
 
@@ -41,10 +41,10 @@ Prefer the MCP server `adytum mcp <cell>` (command `adytum`, arguments `mcp <cel
 For a sign-in, password, code, CAPTCHA, payment or the owner's choice:
 
 1. Tell the owner in one or two lines what to do.
-2. Call the MCP tool `handoff` (or ask them to run `adytum view <cell> --open`). Screen Sharing opens on their Mac with the password on their clipboard.
+2. Call the MCP tool `handoff` (or ask them to run `adytum view <cell> --open`). Screen Sharing opens on their Mac, signed in; Command-C and Command-V work in it.
 3. Wait. `handoff` returns when they close the view; check its screenshot.
 
-A secret the owner needs to paste goes in from their own terminal: `pbpaste | adytum clipboard <cell> set`.
+A secret the owner needs to paste: they copy it on their Mac and press Command-V in the view. `adytum app <cell> --label "<name>"` makes them an app that opens the view.
 
 ## Files
 

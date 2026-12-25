@@ -11,7 +11,7 @@ This recipe puts Firefox in a desktop cell as a normal browser: no Marionette, n
 CELL=adytum-ff WALL=wall_work sh docs/recipes/firefox.sh
 ```
 
-Run it again on an existing cell: it makes and starts the cell only if it is not there or not running, installs only what is missing, updates the hand, and restarts Firefox on the same profile, so its sign-ins carry over. It refuses any `MODE` other than `plain`: there is no automation mode.
+Run it again on an existing cell: it makes and starts the cell only if it is not there or not running, installs only what is missing, brings the desktop up to date (`adytum screen <cell> setup`), updates the hand, and restarts Firefox on the same profile, so its sign-ins carry over. It refuses any `MODE` other than `plain`: there is no automation mode.
 
 ## The steps
 
@@ -19,8 +19,8 @@ Run it again on an existing cell: it makes and starts the cell only if it is not
 2. **Firefox Developer Edition from Mozilla's APT repository.** The script fetches Mozilla's signing key, checks that its fingerprint is `35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3` as [Mozilla publishes it](https://support.mozilla.org/kb/install-firefox-linux), and stops if it is not. It then adds the repository with that key as its only signer, prefers its packages over Ubuntu's, and installs `firefox-devedition`. Developer Edition is the release Firefox with one difference that matters here: it can load an extension Mozilla has not signed, such as the hand.
 3. **Firefox's `SkipTermsOfUse` policy**, merged into `/etc/firefox/policies/policies.json`. Running the recipe accepts Mozilla's terms of use for the cell's browser, so its first start goes straight to the browser.
 4. **The hand**, through `adytum browser <cell> setup`: its files in `/usr/local/lib/adytum/hand`, the extension packed with a version newer than the last, the native messaging manifest `/usr/lib/mozilla/native-messaging-hosts/adytum_browser.json`, the `ExtensionSettings` policy that force-installs it, and a default preference in Developer Edition's folder that turns off its check for Mozilla's signature.
-5. **The profile**, `/home/cell/firefox`, with a small `user.js` that turns off first-run screens and saves downloads to `~/Downloads` without asking.
-6. **Firefox**, as the cell's user on the desktop, in the systemd unit `adytum-firefox`, with no remote control flag. The recipe then waits until the hand answers.
+5. **The profile**, `/home/cell/firefox`, with a small `user.js` that turns off first-run screens, saves downloads to `~/Downloads` without asking, and opens the last tabs again after a restart.
+6. **Firefox**, as the cell's user on the desktop, in the systemd unit `adytum-firefox`, with no remote control flag. The unit is enabled, so Firefox starts with the cell, and it starts again if it is quit; `systemctl stop adytum-firefox` stops it. The recipe then waits until the hand answers.
 
 ## How the hand works
 
@@ -47,4 +47,4 @@ An MCP client starts `adytum mcp adytum-ff`: the same actions are its `browser_*
 
 ## Seeing it
 
-`adytum view adytum-ff --open` opens the screen in the Mac's Screen Sharing and puts the view's password on the Mac's clipboard to paste. Without `--open` it prints a `vnc://127.0.0.1:<port>` address and the password, for any VNC viewer. The screen share starts for the view and stops when it is closed, and its password goes with it.
+`adytum view adytum-ff --open` opens the screen in the Mac's Screen Sharing, signed in, and takes pastes from the Mac's clipboard; `adytum app adytum-ff` makes an app that does it. Without `--open` it prints a `vnc://127.0.0.1:<port>` address and the password, for any VNC viewer. The screen share starts for the view and stops when it is closed, and its password goes with it.

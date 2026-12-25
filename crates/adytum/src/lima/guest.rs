@@ -435,6 +435,11 @@ Restart=on-failure
 WantedBy=multi-user.target
 UNIT
 install -d -o @USER@ -g @USER@ -m 0700 @HOME@/Inbox @HOME@/Downloads
+# Ubuntu's nightly updates restart the services whose libraries they replace.
+# The desktop's are left running: a restart would close the person's window
+# and their browser. They get the new libraries when the cell next starts.
+install -d -m 0755 /etc/needrestart/conf.d
+echo '$nrconf{override_rc}{qr(^adytum-)} = 0;' > /etc/needrestart/conf.d/adytum.conf
 systemctl daemon-reload
 systemctl enable --now adytum-wm.service >/dev/null 2>&1
 "#;
@@ -517,6 +522,7 @@ mod tests {
         assert!(script.contains("--no-install-recommends openbox xdotool scrot xclip"), "{script}");
         assert!(script.contains("Environment=DISPLAY=:99\nExecStart=/usr/bin/openbox"), "{script}");
         assert!(script.contains("install -d -o cell -g cell -m 0700 /home/cell/Inbox /home/cell/Downloads"), "{script}");
+        assert!(script.contains("echo '$nrconf{override_rc}{qr(^adytum-)} = 0;' > /etc/needrestart/conf.d/adytum.conf"), "an update never closes the person's window: {script}");
         assert!(at(&script, "adytum-display.service >/dev/null") < at(&script, "enable --now adytum-wm.service"), "the display comes before its window manager");
         assert!(at(&script, "adytum-wm.service >/dev/null") < at(&script, READY), "the cell is ready only with its tools");
         assert!(!boot_script(None, false, false, None, None).contains("openbox"));

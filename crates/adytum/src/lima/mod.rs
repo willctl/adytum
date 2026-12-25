@@ -7,7 +7,7 @@ mod view;
 
 pub use guest::{CELL_HOME, DISPLAY, DOWNLOADS, INBOX, VNC_PORT};
 pub use pins::{firecracker, gvisor, image, image_names, microsandbox, FirecrackerPins, GvisorPin, ReleasePin, DEFAULT_IMAGE};
-pub use view::{stream_argv, View, SECRET_LEN};
+pub use view::{stream_argv, HostClipboard, MacClipboard, View, Watched, SECRET_LEN};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

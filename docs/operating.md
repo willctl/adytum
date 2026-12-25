@@ -19,7 +19,9 @@ Each identity (an account, a person, a project) gets its own desktop cell behind
 CELL=adytum-shop-ff WALL=wall_shop sh docs/recipes/firefox.sh
 ```
 
-A cell's profile keeps its sign-ins across `adytum stop` and `adytum start`. Stop a cell when the work is done.
+A cell's profile keeps its sign-ins across `adytum stop` and `adytum start`, and Firefox starts with the cell. Stop a cell when the work is done.
+
+On a Mac, `adytum app <cell> --label "Shop browser"` makes the owner an app in `~/Applications` that opens the cell's window.
 
 Never delete, recreate or clone a signed-in cell to get past an error. Its sign-ins are in its disk and are not coming back. Read the error's fix; if it does not say what to do, stop and ask the owner.
 
@@ -48,19 +50,15 @@ Add the cell's MCP server to the agent's client: the command is `adytum`, the ar
 Sign-ins, passwords, one-time codes, CAPTCHAs, payments and choices that are the owner's go to the owner:
 
 1. Say in the chat what to do, in one or two lines.
-2. Call `handoff` (or tell them to run `adytum view <cell> --open`). It opens the screen in their Mac's Screen Sharing and puts the view's password on their clipboard to paste.
+2. Call `handoff` (or tell them to run `adytum view <cell> --open`). It opens the screen in their Mac's Screen Sharing, signed in. Command-C and Command-V work in it.
 3. Send no input. While they are connected, input is refused with `screen_in_use` anyway, unless `shared` is passed; pass it only when they ask to work alongside.
 4. `handoff` returns when they close the view, with a screenshot. Check it before going on.
 
 ## Secrets
 
-An agent never reads, types or pastes a password, a code or a view's password, and never puts one in a file or an argument. The owner pastes a secret from their own terminal, after clicking the field in the view:
+An agent never reads, types or pastes a password, a code or a view's password, and never puts one in a file or an argument. The owner copies a secret on their Mac and presses Command-V in the view. What they last copied goes to the cell only when they paste or right-click there, and the cell's clipboard is emptied when the view closes. Nothing copied in the cell comes back to the Mac.
 
-```text
-pbpaste | adytum clipboard <cell> set
-```
-
-It serves the text for 3 pastes or 60 seconds, then empties the clipboard; `adytum clipboard <cell> clear` empties it at once. macOS Screen Sharing does not share the Mac's clipboard with the cell's screen share, so this is the way in.
+With another viewer, `adytum clipboard <cell> set` takes the text on stdin. It serves it for 3 pastes or 60 seconds, then empties the clipboard; `adytum clipboard <cell> clear` empties it at once.
 
 ## Files
 
@@ -80,7 +78,7 @@ Every error ends with a fix. Follow it. Some that agents meet:
 - `ledger_newer`: a newer Adytum wrote the ledger. Run `sh scripts/install.sh` in an up-to-date checkout, then the command again. The cells are fine.
 - `ledger_unreadable`: stop and ask the owner. Do not delete or move anything.
 - `screen_in_use`: the owner is viewing the screen. Wait for them.
-- A screen command that says the desktop has no screen tools: run `adytum screen <cell> setup` once. It adds the window manager, the tools, `~/Inbox` and `~/Downloads` to a cell made before they were part of the desktop.
+- A screen command that says the desktop has no screen tools: run `adytum screen <cell> setup` once. It adds what a desktop has now to a cell made by an older Adytum: the window manager, the tools, `~/Inbox` and `~/Downloads`, and the setting that keeps Ubuntu's updates from restarting the desktop.
 
 ## Starting over
 

@@ -100,7 +100,9 @@ It prints a line for each check with `pass`, `fail` or `n/a` and what it saw: th
 
 `--nested-virtualization` on a Lima cell lets programs in it run VMs of their own, on a Mac with an M3 or later chip and macOS 15 or later.
 
-`--desktop` on a Lima cell gives its user a 1280x800 display at `DISPLAY=:99`, a window manager, and two folders: `~/Inbox` for files coming in and `~/Downloads` for files going out. `adytum view <cell>` shows it: it prints a `vnc://127.0.0.1:<port>` address and a password for that view alone, carries each connection through the cell's stream, and stops the screen share on Ctrl-C. `--open` opens the Mac's Screen Sharing instead and puts the password on the Mac's clipboard to paste, so it is never printed; the clipboard gets back what it held when the view closes. Nothing listens beyond the loopback of either machine.
+`--desktop` on a Lima cell gives its user a 1280x800 display at `DISPLAY=:99`, a window manager, and two folders: `~/Inbox` for files coming in and `~/Downloads` for files going out. `adytum view <cell>` shows it: it prints a `vnc://127.0.0.1:<port>` address and a password for that view alone, carries each connection through the cell's stream, and stops the screen share on Ctrl-C. Nothing listens beyond the loopback of either machine.
+
+On a Mac, `adytum view <cell> --open` opens the screen signed in, with no password to type: it starts the cell if it is stopped, hands Screen Sharing the view's address and password, and ends when the window is closed. Command acts as Control in it, and Command-V pastes what was last copied on the Mac. `adytum app <cell> --label "Shop browser"` makes a Mac app in `~/Applications` that does the same with a double-click.
 
 ```text
 adytum screen adytum-ff shot now.png         # the whole screen

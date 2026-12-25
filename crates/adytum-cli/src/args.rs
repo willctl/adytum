@@ -127,6 +127,10 @@ pub enum Command {
         allow_model_api: bool,
         proxy_port: Option<u16>,
     },
+    App {
+        name: String,
+        label: Option<String>,
+    },
     Screen {
         name: String,
         action: ScreenAction,
@@ -236,9 +240,13 @@ Usage:
                                           as that guest user, such as root)
   adytum view <name> [--open]            (a desktop cell's screen on this machine's
                                           127.0.0.1 with a password for this view;
-                                          until Ctrl-C; --open opens Screen
-                                          Sharing and puts the password on this
-                                          Mac's clipboard instead of printing it)
+                                          until Ctrl-C; --open starts the cell
+                                          if it is stopped, opens Screen Sharing
+                                          signed in, takes pastes from this Mac's
+                                          clipboard, and ends when its window is
+                                          closed)
+  adytum app <name> [--label TEXT]       (makes a Mac app in ~/Applications that
+                                          does `adytum view <name> --open`)
   adytum egress <name> [--allow host:port]... [--proxy-port N]
                                          (a sealed container, microsandbox or
                                           Firecracker cell reaches the hosts
@@ -299,8 +307,8 @@ command's own code.
 Cells are named adytum-<lowercase letters, digits, dashes>.
 ";
 
-const VALUE_FLAGS: [&str; 17] =
-    ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime", "button", "pastes", "seconds", "timeout", "allow", "proxy-port"];
+const VALUE_FLAGS: [&str; 18] =
+    ["wall", "network", "cpus", "memory", "disk", "image", "port", "owner", "kind", "parent", "runtime", "button", "pastes", "seconds", "timeout", "allow", "proxy-port", "label"];
 const SWITCHES: [&str; 13] =
     ["sealed", "containers", "nested-virtualization", "desktop", "bubblewrap", "microsandbox", "firecracker", "root", "shared", "double", "open", "detach", "allow-model-api"];
 
@@ -626,6 +634,14 @@ pub fn parse(tokens: &[String]) -> Result<Parsed, Usage> {
             }
             Command::Egress { name: one_name("egress", &raw)?, allow, allow_model_api: !raw.switches.is_empty(), proxy_port }
         }
+        "app" => {
+            let label = match (!raw.switches.is_empty() || raw.rest.is_some(), raw.values.as_slice()) {
+                (false, []) => None,
+                (false, [(flag, text)]) if flag == "label" => Some(text.clone()),
+                _ => return Err(Usage::new("`adytum app` takes only --label, once.", "Write adytum app <name> [--label TEXT].")),
+            };
+            Command::App { name: one_name("app", &raw)?, label }
+        }
         "screen" => screen(&raw)?,
         "clipboard" => clipboard(&raw)?,
         "browser" => browser(&raw)?,
@@ -744,6 +760,8 @@ mod tests {
             "egress adytum-a -- curl",
             "create adytum-a --allow example.com:443",
             "create adytum-a --allow-model-api",
+            "app",
+            "app adytum-a --open",
             "exec --shared adytum-a -- true",
             "mcp",
             "browser adytum-a",
@@ -798,6 +816,7 @@ mod tests {
             egress(&["a.example.com:443", "b.example.com:22"], true, Some(8080))
         );
         assert_eq!(p("view adytum-a --open").unwrap().command, Command::View { name: "adytum-a".into(), open: true });
+        assert_eq!(p("app adytum-a --label Shop").unwrap().command, Command::App { name: "adytum-a".into(), label: Some("Shop".into()) });
         assert_eq!(p("mcp adytum-a").unwrap().command, Command::Mcp("adytum-a".into()));
         assert_eq!(
             p("browser adytum-a click {\"ref\":\"e3\"} --shared --timeout 9").unwrap().command,
