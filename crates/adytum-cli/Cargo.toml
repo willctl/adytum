@@ -20,6 +20,9 @@ tokio.workspace = true
 
 [dev-dependencies]
 adytum = { workspace = true, features = ["testing"] }
+async-trait.workspace = true
+# The live desktop test signs in to the screen share as a viewer does: VNC's password is a DES challenge.
+des = "0.9"
 
 [lints]
 workspace = true

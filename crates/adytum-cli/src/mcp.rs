@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use adytum::lima::desktop::{Button, Desktop, Direction, Point, CLIPBOARD_PASTES, CLIPBOARD_SECONDS};
+use adytum::lima::{View, Watched};
 use adytum::CellName;
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncBufReadExt;
@@ -304,7 +305,7 @@ impl Server {
     /// close it, and closes the view. The password never reaches the agent.
     async fn handoff(&self, timeout: Duration) -> Result<Value, String> {
         let driver = self.session.cells.driver_of(&self.name).map_err(|e| said(&e))?;
-        let view = adytum::lima::View::open(driver, self.name.clone()).await.map_err(|e| said(&e))?;
+        let view = View::open(driver, self.name.clone()).await.map_err(|e| said(&e))?;
         let outcome = self.hold(&view, timeout).await;
         let closed = view.close().await;
         let text = outcome?;
@@ -312,27 +313,14 @@ impl Server {
         Ok(self.shot(text).await)
     }
 
-    async fn hold(&self, view: &adytum::lima::View, timeout: Duration) -> Result<String, String> {
+    async fn hold(&self, view: &View, timeout: Duration) -> Result<String, String> {
         view.show().await.map_err(|e| said(&e))?;
         let started = Instant::now();
-        loop {
-            if self.desktop.viewers().await.map_err(|e| said(&e))? > 0 {
-                break;
-            }
-            if started.elapsed() > CONNECT_WAIT {
-                return Ok("The owner did not connect within 5 minutes; the view is closed.".to_owned());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if self.desktop.viewers().await.map_err(|e| said(&e))? == 0 {
-                return Ok(format!("The owner closed the view after {} s. The screen is yours again.", started.elapsed().as_secs()));
-            }
-            if started.elapsed() > timeout {
-                return Ok(format!("The owner was still viewing after {} min; the view is closed.", timeout.as_secs() / 60));
-            }
-        }
+        Ok(match view.watch(CONNECT_WAIT, Some(timeout)).await {
+            Watched::NeverConnected => "The owner did not connect within 5 minutes; the view is closed.".to_owned(),
+            Watched::Closed => format!("The owner closed the view after {} s. The screen is yours again.", started.elapsed().as_secs()),
+            Watched::StillOpen => format!("The owner was still viewing after {} min; the view is closed.", timeout.as_secs() / 60),
+        })
     }
 
     async fn answer(&self, request: &Value) -> Option<Value> {

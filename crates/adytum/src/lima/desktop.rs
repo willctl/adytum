@@ -166,6 +166,11 @@ impl Desktop {
         Ok(Desktop { driver, name })
     }
 
+    /// A desktop already known to be one.
+    pub(crate) fn known(driver: Arc<dyn Driver>, name: CellName) -> Desktop {
+        Desktop { driver, name }
+    }
+
     pub fn name(&self) -> &CellName {
         &self.name
     }
@@ -338,6 +343,17 @@ impl Desktop {
             return Ok(());
         }
         Err(Error::Tool { what: "serve the clipboard".to_owned(), status: out.status, stderr: crate::exec::tail(&out.stderr_lossy()) })
+    }
+
+    /// Puts `text` on the cell's clipboard and returns once it is there, for
+    /// any number of pastes, until something else is copied or
+    /// [`Desktop::clear_clipboard`]. The text goes in on stdin and lives only
+    /// in the serving program's memory.
+    pub(crate) async fn hold_clipboard(&self, text: Vec<u8>) -> Result<(), Error> {
+        // xclip goes to the background once it has the clipboard; its output
+        // is closed, or this call would wait for it to end.
+        let hold = "pkill -x xclip; exec setsid -w xclip -selection clipboard >/dev/null 2>&1";
+        self.ok("put a paste on the clipboard", strings(["sh", "-c", hold]), Some(text), QUICK).await.map(drop)
     }
 
     /// What the clipboard holds now; reading it counts as a paste.

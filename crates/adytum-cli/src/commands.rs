@@ -7,7 +7,10 @@ use adytum::{Cells, ExecOpts, Report};
 use serde_json::{json, Value};
 
 use adytum::lima::desktop::{Button, Desktop, Direction, Point};
+use adytum::lima::{HostClipboard, MacClipboard, View, Watched};
+use adytum::RefusalCode;
 
+use crate::app::App;
 use crate::args::{ClipboardAction, Command, CreateArgs, ScreenAction, Usage};
 use crate::{Context, Done, Failure};
 
@@ -90,6 +93,7 @@ pub(crate) async fn execute(command: Command, ctx: &Context, out: &mut dyn Write
         Command::Exec { name, argv, root, detach: true, limit_s } => detached(ctx, &name, &argv, root, limit(limit_s), err).await,
         Command::View { name, open } => view(ctx, &name, open, out, err, json).await,
         Command::Egress { name, allow, allow_model_api, proxy_port } => egress(ctx, &name, &allow, allow_model_api, proxy_port, out, err, json).await,
+        Command::App { name, label } => app(&name, label.as_deref()),
         Command::Screen { name, action, shared } => screen(ctx, &name, action, shared, out, err, json).await,
         Command::Clipboard { name, action } => clipboard(ctx, &name, action, out, err, json).await,
         Command::Browser { name, action, args, shared, timeout_s } => browser(ctx, &name, &action, args, shared, timeout_s, err).await,
@@ -502,23 +506,36 @@ async fn forward(
     Ok(output)
 }
 
+/// How long an opened window has to connect.
+const CONNECT_WAIT: Duration = Duration::from_secs(300);
+
 /// Prints where to connect and the password, then carries connections until
-/// interrupted. With `--json` the one object comes first, so a script can
+/// interrupted, or with `--open` until the window is closed. With `--json` the one object comes first, so a script can
 /// read it while the view runs.
 async fn view(ctx: &Context, name: &str, open: bool, out: &mut dyn Write, err: &mut dyn Write, json: bool) -> Result<Done, Failure> {
     let name = name.parse::<CellName>()?;
     let session = Session::open(ctx, err).await?;
-    let view = adytum::lima::View::open(session.cells.driver_of(&name)?, name.clone()).await?;
+    if open && session.cells.get(&name)?.state == CellState::Stopped {
+        let _ = writeln!(err, "adytum: starting {name}.");
+        MacClipboard::new().tell(&format!("Starting {name}. Its window opens in a moment.")).await;
+        session.cells.start(&name).await?;
+    }
+    let view = match View::open(session.cells.driver_of(&name)?, name.clone()).await {
+        Err(adytum::Error::Refused(r)) if open && r.code == RefusalCode::ScreenInUse && View::front().await => {
+            return Ok(session.done(json!({ "name": name, "already_open": true }), format!("{name}: its window was already open")));
+        }
+        other => other?,
+    };
     let line = if open {
         if let Err(e) = view.show().await {
             let _ = view.close().await;
             return Err(e.into());
         }
-        let opened = json!({ "name": name, "url": view.url(), "address": view.address().to_string(), "password": "on this machine's clipboard" });
+        let opened = json!({ "name": name, "url": view.url(), "address": view.address().to_string(), "signed_in": true });
         if json {
             opened.to_string()
         } else {
-            format!("{name}: Screen Sharing is opening {}; the password is on this Mac's clipboard, paste it there. Ctrl-C to close", view.url())
+            format!("{name}: Screen Sharing is opening {}; close its window or press Ctrl-C to end", view.url())
         }
     } else {
         let opened = json!({ "name": name, "url": view.url(), "address": view.address().to_string(), "secret": view.secret() });
@@ -530,8 +547,19 @@ async fn view(ctx: &Context, name: &str, open: bool, out: &mut dyn Write, err: &
     };
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
-    until_interrupted().await;
+    let watched = if open {
+        tokio::select! {
+            () = until_interrupted() => Watched::Closed,
+            watched = view.watch(CONNECT_WAIT, None) => watched,
+        }
+    } else {
+        until_interrupted().await;
+        Watched::Closed
+    };
     view.close().await?;
+    if watched == Watched::NeverConnected {
+        return Err(adytum::Error::Tool { what: "open the window".to_owned(), status: None, stderr: "Screen Sharing did not connect within 5 minutes.".to_owned() }.into());
+    }
     Ok(Done { json: Value::Null, text: String::new(), exit: 0 })
 }
 
@@ -572,6 +600,18 @@ async fn egress(
         () = until_interrupted() => Ok(Done { json: Value::Null, text: String::new(), exit: 0 }),
         why = route.closed() => Err(why.into()),
     }
+}
+
+fn app(name: &str, label: Option<&str>) -> Result<Done, Failure> {
+    let name = name.parse::<CellName>()?;
+    if std::env::consts::OS != "macos" {
+        return Err(adytum::Error::Unsupported { what: format!("making an app on {}", std::env::consts::OS) }.into());
+    }
+    let adytum = std::env::current_exe().map_err(|source| Failure::from(adytum::Error::Io { what: "find the adytum program", source }))?;
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| usage("There is no HOME to put the app in.", "Set HOME."))?;
+    let own = std::env::var_os("ADYTUM_HOME").map(PathBuf::from);
+    let app = App::new(&name, label, &adytum, own.as_deref())?.write(&home.join("Applications"))?;
+    Ok(Done::new(json!({ "name": name, "app": app }), format!("made {}", app.display())))
 }
 
 async fn until_interrupted() {

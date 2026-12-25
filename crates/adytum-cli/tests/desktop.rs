@@ -21,6 +21,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use adytum::lima::{HostClipboard, View, Watched};
 use serde_json::{json, Value};
 
 const BIN: &str = env!("CARGO_BIN_EXE_adytum");
@@ -126,6 +127,148 @@ fn view(env: &Env, cell: &str) {
     assert_ne!(state.trim(), "active", "the screen share outlived the view");
     let (code, _, _) = env.adytum(&["exec", "--root", cell, "--", "test", "-e", "/run/adytum/vnc/pass"]);
     assert_ne!(code, 0, "the view's password outlived it");
+}
+
+/// A clipboard in memory, in place of this machine's own.
+#[derive(Default)]
+struct Copies(std::sync::Mutex<Vec<String>>);
+
+impl Copies {
+    fn copy(&self, text: &str) {
+        self.0.lock().unwrap().push(text.to_owned());
+    }
+}
+
+#[async_trait::async_trait]
+impl HostClipboard for Copies {
+    async fn change(&self) -> Result<i64, adytum::Error> {
+        Ok(i64::try_from(self.0.lock().unwrap().len()).unwrap())
+    }
+    async fn read(&self) -> Result<Vec<u8>, adytum::Error> {
+        Ok(self.0.lock().unwrap().last().cloned().unwrap_or_default().into_bytes())
+    }
+}
+
+/// A viewer that signs in as the Mac's Screen Sharing does, in version 3.3.
+struct Viewer(TcpStream);
+
+impl Viewer {
+    fn sign_in(address: std::net::SocketAddr, secret: &str) -> Viewer {
+        use des::cipher::{BlockCipherEncrypt, KeyInit};
+        let mut s = TcpStream::connect(address).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        s.read_exact(&mut [0; 12]).unwrap();
+        s.write_all(b"RFB 003.003\n").unwrap();
+        let mut asked = [0u8; 20];
+        s.read_exact(&mut asked).unwrap();
+        assert_eq!(asked[..4], [0, 0, 0, 2], "the screen share asks for the password");
+        let key: Vec<u8> = secret.bytes().map(u8::reverse_bits).collect();
+        let des = des::Des::new_from_slice(&key).unwrap();
+        for block in asked[4..].chunks_mut(8) {
+            des.encrypt_block(block.try_into().unwrap());
+        }
+        s.write_all(&asked[4..]).unwrap();
+        let mut result = [9u8; 4];
+        s.read_exact(&mut result).unwrap();
+        assert_eq!(result, [0; 4], "the password was refused");
+        s.write_all(&[1]).unwrap();
+        let mut init = [0u8; 24];
+        s.read_exact(&mut init).unwrap();
+        Viewer(s)
+    }
+
+    fn click(&mut self, x: u16, y: u16) {
+        for mask in [0, 1, 0] {
+            self.0.write_all(&[&[5, mask][..], &x.to_be_bytes(), &y.to_be_bytes()].concat()).unwrap();
+        }
+    }
+
+    fn key(&mut self, down: bool, key: u32) {
+        self.0.write_all(&[&[4, u8::from(down), 0, 0][..], &key.to_be_bytes()].concat()).unwrap();
+    }
+
+    fn press(&mut self, keys: &[u32]) {
+        for key in keys {
+            self.key(true, *key);
+        }
+        for key in keys.iter().rev() {
+            self.key(false, *key);
+        }
+    }
+}
+
+const RETURN: u32 = 0xff0d;
+const ESCAPE: u32 = 0xff1b;
+/// How viewers on a Mac send the Command key.
+const COMMANDS: [u32; 3] = [0xffeb, 0xffe7, 0xffe9];
+
+/// A person in the view copies on this machine and presses Command-V in the
+/// cell: it lands each time, for each new copy, and the cell's clipboard is
+/// empty once they leave.
+fn paste(env: &Env, cell: &str) {
+    let page = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0\"><form action=\"/pasted\"><input name=\"q\" style=\"width:100%;height:600px;font-size:40px\"></form></body></html>";
+    env.feed(&["exec", cell, "--", "tee", "/home/cell/page/paste.html"], page.as_bytes());
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let drivers = std::sync::Arc::new(adytum::SystemDrivers::new(adytum::lima::lima_home_in(&env.home)));
+    // The programs Adytum runs find Lima on this process's PATH.
+    let cells = adytum::Cells::open(&env.home, drivers).unwrap();
+    let name: adytum::CellName = cell.parse().unwrap();
+    let view = runtime.block_on(View::open(cells.driver_of(&name).unwrap(), name)).unwrap();
+    let copies = std::sync::Arc::new(Copies::default());
+    view.paste_from(copies.clone()).unwrap();
+    let mut viewer = Viewer::sign_in(view.address(), view.secret());
+    let mut pasted = |copy: Option<&str>, command: u32, want: &str| {
+        env.ok(&["browser", cell, "open", "{\"url\":\"http://127.0.0.1:8000/paste.html\"}", "--shared"]);
+        if let Some(text) = copy {
+            copies.copy(text);
+        }
+        // The address bar's suggestions, when open, lie over the page.
+        viewer.press(&[ESCAPE]);
+        viewer.press(&[ESCAPE]);
+        std::thread::sleep(Duration::from_millis(300));
+        viewer.click(640, 300);
+        std::thread::sleep(Duration::from_millis(300));
+        viewer.press(&[command, 0x76]);
+        std::thread::sleep(Duration::from_millis(300));
+        viewer.press(&[RETURN]);
+        wait_for(want, || served(env, cell).contains(&format!("/pasted?q={want} ")));
+    };
+    pasted(Some("first"), COMMANDS[0], "first");
+    for (i, command) in COMMANDS.iter().enumerate() {
+        pasted(Some(&format!("copy-{i}")), *command, &format!("copy-{i}"));
+    }
+    pasted(Some("æ✓"), COMMANDS[0], "%C3%A6%E2%9C%93");
+    let before = served(env, cell).matches("q=%C3%A6").count();
+    pasted(None, COMMANDS[0], "%C3%A6%E2%9C%93");
+    wait_for("the same copy pasted again", || served(env, cell).matches("q=%C3%A6").count() > before);
+    let (code, out, _) = env.adytum(&["view", cell, "--json"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()["error"]["code"].as_str()), (1, Some("screen_in_use")), "a second view would cut the first off");
+    drop(viewer);
+    assert_eq!(runtime.block_on(view.watch(Duration::from_secs(5), Some(Duration::from_secs(20)))), Watched::Closed);
+    runtime.block_on(view.close()).unwrap();
+    assert_eq!(env.ok(&["clipboard", cell, "get"]), "", "the cell's clipboard is empty after the view");
+}
+
+/// Firefox comes back with the cell, and when it is quit; an update leaves
+/// the desktop's services alone.
+fn lasting(env: &Env, cell: &str) {
+    let rules = env.ok(&["exec", cell, "--", "perl", "-e", "our %nrconf; do '/etc/needrestart/conf.d/adytum.conf'; for my $u (qw(adytum-firefox adytum-vnc adytum-display adytum-wm)) { my ($r) = grep { \"$u.service\" =~ $_ } keys %{$nrconf{override_rc}}; die $u unless defined $r && $nrconf{override_rc}{$r} == 0 } print 'left alone'"]);
+    assert_eq!(rules, "left alone");
+    let answers = || env.adytum(&["browser", cell, "tabs"]).0 == 0;
+    let pid = || env.ok(&["exec", "--root", cell, "--", "systemctl", "show", "-P", "MainPID", "adytum-firefox"]);
+    let first = pid();
+    env.ok(&["screen", cell, "key", "ctrl+q"]);
+    // With several tabs open, Firefox asks first.
+    std::thread::sleep(Duration::from_secs(2));
+    env.ok(&["screen", cell, "key", "Return"]);
+    wait_for("Firefox to come back after it was quit", || pid() != first && pid().trim() != "0" && answers());
+    browser(env, cell, "open", &json!({ "url": "https://example.com/" }));
+    // At once: Firefox saves its tabs when it is told to stop.
+    env.ok(&["stop", cell]);
+    env.ok(&["start", cell]);
+    wait_for("Firefox to come back with the cell", answers);
+    wait_for("the last tabs", || browser(env, cell, "tabs", &json!({})).to_string().contains("https://example.com/"));
+    normal(env, cell);
 }
 
 /// A stdio MCP client: one JSON-RPC message per line each way.
@@ -413,6 +556,8 @@ fn the_firefox_recipe_runs_a_normal_browser_driven_by_the_hand_and_at_the_screen
         std::fs::create_dir_all(&scratch).unwrap();
         screen(&env, &cell, &scratch);
     });
+    step("pastes from this machine, in a view", || paste(&env, &cell));
+    step("Firefox after a quit and after the cell restarts", || lasting(&env, &cell));
     step("the recipe again: the same normal browser, the hand still answers", || {
         let out = env.command("sh").arg(&recipe).env("CELL", &cell).stdin(Stdio::null()).output().unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
